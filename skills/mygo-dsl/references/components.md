@@ -53,7 +53,8 @@
 
 | 属性 | 类型 | 说明 |
 | --- | --- | --- |
-| src | string | 相对路径（./ 或 ../）或 host.Icon 注册名 |
+| src | string | 相对路径（./ 或 ../），静态文件图标 |
+| name | string | host.Icon 注册名（渲染期属性，不在 schema 中） |
 | size | float | 尺寸 |
 | color | color | 着色 |
 
@@ -63,6 +64,8 @@
 | --- | --- | --- |
 | src | string | 相对路径 |
 | width / height | float | 尺寸 |
+
+注意：位图加载目前为占位实现（渲染空图像，TODO），路径校验照常生效。
 
 ## button
 

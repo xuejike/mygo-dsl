@@ -40,7 +40,7 @@ ui/
 
 ## 命名图标
 
-除文件路径外，`icon` 的 `src` 还可以是宿主注册的图标名：
+除文件路径外，`icon` 还可通过 `name` 属性使用宿主注册的图标：
 
 ```go
 host := dsl.NewHost()
@@ -48,8 +48,10 @@ host.Icon("search", searchSVG) // *ui.SVG
 ```
 
 ```vue
-<icon src="search" size="16" color="text-muted" />
+<icon name="search" size="16" color="text-muted" />
 ```
+
+注意：`src` 只接受相对文件路径；命名图标用 `name` 属性（渲染期解析）。
 
 详见 [Host 宿主注册表](/guide/host)。
 

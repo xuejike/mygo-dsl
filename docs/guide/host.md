@@ -56,7 +56,7 @@ host.Image("avatar", avatarBitmapFn) // func(int) *ui.Bitmap
 ```
 
 ```vue
-<icon src="search" size="16" />
+<icon name="search" size="16" />
 ```
 
 ## 全局变量 / 动作 / 函数

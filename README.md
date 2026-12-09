@@ -103,6 +103,38 @@ go run ./cmd/mygo-dsl-preview ./ui --size 680x480
 
 预览器递归收集目录下的 `.mgv` 文件，以宽松模式加载（未绑定的变量显示为 `⟨name⟩` 占位），监听文件变化自动重载，加载错误直接显示在窗口顶部。
 
+## 命令行校验
+
+```bash
+go run ./cmd/mygo-dsl check ui/settings.mgv ui/panel.mgv   # 校验语法/组件/属性/资源
+go run ./cmd/mygo-dsl components                            # 列出已注册组件及属性、事件
+```
+
+`check` 以宽松模式加载（跳过 ViewModel 校验）。项目自定义组件需先在该项目内注册，故含自定义组件的模板应在项目测试中校验（参见 openDitto `ui_check_test.go`，它导入组件包后断言 `initUI` 无错误）。
+
+## 线程约定
+
+mygo 是即时模式 UI：**视图构建与 ViewModel 读写都在主线程**。`Document.Render` 必须在窗口内容回调（主线程）中调用。数据库、网络等慢操作放到 goroutine，完成后经 `Window.Update(func(){ ... })` 回到主线程修改 ViewModel 字段，再触发重建。切勿在 goroutine 里直接改字段或调用 `Render`。
+
+```go
+go func() {
+    clips := loadFromDB()              // 慢操作在后台
+    w.Update(func() { vm.Clips = clips }) // 回主线程发布
+}()
+```
+
+## 静态资源
+
+`<icon src="./icons/search.svg">`、`<image src="./pic.png">` 的路径相对模板所在目录，在 `Load` 阶段读取并缓存；越界路径（`../` 逃逸 fs 根）与非白名单扩展名会被拒绝。`:src` 动态表达式路径不支持（资源须编译期确定）。命名图标 `<icon name="search">` 由宿主 `Host.Icon("search", svg)` 注册，渲染期解析。
+
+## 与 Vue 的差异
+
+- **即时模式**：每帧重新求值整棵模板，无虚拟 DOM、无响应式依赖追踪；状态变化靠每帧重建体现。
+- **ViewModel 是 Go 结构体**：字段即状态（首字母小写映射），方法即动作/函数；无 `data()`/`computed`/`watch`，变更通知用 `On<字段>Changed` 约定。
+- **表达式受限**：支持字面量、标识符、成员/方法/函数调用、一元/二元/三元；**拒绝赋值、箭头函数、对象字面量**。算术统一返回 `float64`，按参数类型自动收窄。
+- **无组件生命周期钩子**：自定义组件只有 `Render` 方法，每次渲染浅拷贝原型创建新实例，无 Init/销毁钩子、不保留实例状态。
+- **快捷键声明式**：`<shortcuts>` 的 `:when` 在注册期求值（按键被首个匹配声明消费），而非 Vue 的事件监听。
+
 ## 文档
 
 - 📖 在线文档（VitePress）：<https://xuejike.github.io/mygo-dsl/>
@@ -132,7 +164,7 @@ mygo-dsl/
 │   ├── assets/           # 静态资源路径解析与缓存
 │   └── preview/          # 独立预览窗口与热重载
 ├── cmd/
-│   ├── mygo-dsl/         # check / components 命令（规划中）
+│   ├── mygo-dsl/         # check / components 命令
 │   └── mygo-dsl-preview/ # 预览器 CLI
 ├── docs/                 # VitePress 文档站源码
 ├── skills/mygo-dsl/      # Agent Skill

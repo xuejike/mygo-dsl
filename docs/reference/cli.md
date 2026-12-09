@@ -35,10 +35,33 @@ go install github.com/xuejike/mygo-dsl/cmd/mygo-dsl@latest
 ```
 
 ```
-mygo-dsl check <file.mgv...>    # 校验模板（🚧 规划中）
-mygo-dsl components             # 列出已注册组件（🚧 规划中）
+mygo-dsl check <file.mgv...>    # 校验模板
+mygo-dsl components             # 列出已注册组件
 ```
 
-::: warning
-`mygo-dsl` 的两个子命令目前是占位实现。需要真实校验时，请在 Go 代码中调用 `dsl.Load`（配合 `WithLenient()` 可免 ViewModel 校验模板）。
+### check
+
+以宽松模式逐个调用 `dsl.Load` 校验：跳过 ViewModel 绑定检查，保留语法、组件、属性类型、表达式与资源校验。任一文件失败时退出码为 1。
+
+```bash
+mygo-dsl check ui/settings.mgv ui/about.mgv
+# ui/settings.mgv: 校验通过
+```
+
+::: warning 自定义组件的限制
+独立 CLI 进程只认识内置组件。宿主项目通过 `dsl.Register` 注册的自定义组件不在其中，含自定义组件的模板请在**宿主项目内**校验（例如写一个调用 `dsl.Load` 的测试，注册组件后再加载）。
 :::
+
+### components
+
+按标签升序打印已注册组件及其属性类型、事件：
+
+```bash
+mygo-dsl components
+# button (容器)
+#   grow: float
+#   label: string
+#   variant: string
+#   @click
+# ...
+```

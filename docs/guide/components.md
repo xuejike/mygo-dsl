@@ -95,12 +95,13 @@ SVG 图标。
 
 ```vue
 <icon src="./icons/search.svg" size="16" color="text-muted" />
-<icon src="search" size="16" />   <!-- 宿主注册的命名图标 -->
+<icon name="search" size="16" />   <!-- 宿主注册的命名图标 -->
 ```
 
 | 属性 | 类型 | 说明 |
 | --- | --- | --- |
-| `src` | string | 相对路径（`./` 或 `../` 开头）或 `host.Icon` 注册的名字 |
+| `src` | string | 相对路径（`./` 或 `../` 开头），静态文件图标 |
+| `name` | string | `host.Icon` 注册的命名图标（渲染期属性） |
 | `size` | float | 尺寸 |
 | `color` | color | 着色 |
 
@@ -113,6 +114,10 @@ SVG 图标。
 ```
 
 属性：`src`（相对路径）、`width`、`height`。资源规则见 [静态资源](/guide/assets)。
+
+::: warning 当前状态
+`image` 的位图加载目前是占位实现（渲染为空图像，TODO 完善中）；`src` 路径校验在 `Load` 阶段照常生效。
+:::
 
 ## 交互组件
 

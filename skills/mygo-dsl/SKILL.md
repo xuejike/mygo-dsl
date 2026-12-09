@@ -14,7 +14,7 @@ mygo-dsl 是面向 mygo 桌面 UI 框架的 Vue 风格声明式 DSL：`.mgv` 模
 1. **写模板**：新建/修改 `.mgv` 文件（语法见下）。
 2. **写 ViewModel**：Go 结构体指针，字段即状态、方法即动作/函数。
 3. **加载渲染**：`dsl.Load(fsys, files, dsl.WithViewModel(视图名, &VM{}))`，每帧 `doc.Render(c, 视图名)`。
-4. **验证**：`go build ./...` + `go test ./...`；纯模板调整可用 `go run ./cmd/mygo-dsl-preview <目录>` 预览（宽松模式，变量显示 `⟨name⟩` 占位）。
+4. **验证**：`go build ./...` + `go test ./...`；模板校验用 `go run ./cmd/mygo-dsl check <file.mgv>`（宽松模式，自定义组件需在宿主项目内注册后校验）；纯模板调整可用 `go run ./cmd/mygo-dsl-preview <目录>` 预览（变量显示 `⟨name⟩` 占位）。
 
 ## .mgv 硬性规则
 
@@ -48,7 +48,7 @@ mygo-dsl 是面向 mygo 桌面 UI 框架的 Vue 风格声明式 DSL：`.mgv` 模
 ## 内置组件速查
 
 布局：`column` `row`（`align="start|center|end"`）`scroll` `divider`
-内容：`text`（`font-size` `color` `single-line` `bold` `cursor="pointer"`）`icon`（`src` `size` `color`）`image`（`src` `width` `height`）
+内容：`text`（`font-size` `color` `single-line` `bold` `cursor="pointer"`）`icon`（`src` 文件路径 / `name` 命名图标、`size` `color`）`image`（`src` `width` `height`，位图加载暂为占位实现）
 交互：`button`（`variant="primary|outline|secondary|ghost"`，文本内容即按钮文字，`@click`）`switch`（`label` `hide-label`）`tabs`（`:labels="['a','b']"` `segmented`，内容用 `v-if="tab == 0"` 自行切换）`text-input`（`placeholder` `label` `bare` `bind`，`@change` `@submit`）`number-input`（`min` `max` `step` `width`）
 列表：`list`（`state`→ui.ListState 字段名、`count`、`selected`→int 字段名、`keep-accent`、`key`、`label`，`@submit` `@change`）+ `<item>`（行模板，作用域变量 `i` 为行号）+ `<empty>`（空态）。list 是虚拟化的，只渲染可见行。
 
@@ -56,7 +56,7 @@ mygo-dsl 是面向 mygo 桌面 UI 框架的 Vue 风格声明式 DSL：`.mgv` 模
 
 颜色三种写法：`#rrggbb`/`#rgb`、`transparent`、主题色名（`text-muted` `surface` `accent` `danger` 等，kebab/camel 均可）；动态用 `:color="theme.accent.alpha(0.85)"`、`:gap="theme.space(2)"`。
 
-资源 `src`：必须 `./` 或 `../` 开头的相对路径（相对 .mgv 文件），扩展名限 svg/png/jpg/jpeg，Load 时校验存在性；icon 也可用 `host.Icon` 注册的名字。
+资源路径：必须 `./` 或 `../` 开头的相对路径（相对 .mgv 文件），扩展名限 svg/png/jpg/jpeg，Load 时校验存在性；命名图标用 `name` 属性（`host.Icon` 注册），`src` 只接受文件路径。
 
 完整属性表见 [references/components.md](references/components.md)。
 
@@ -98,7 +98,7 @@ func (vm *SettingsVM) OnQueryChanged()     {} // query 变化后帧末自动回�
 host := dsl.NewHost()
 host.Translate(i18n.T)              // 模板中 t('key', args...)
 host.RegisterBuiltinFunctions()     // range(n) / len(x)
-host.Icon("search", svg)            // <icon src="search" />
+host.Icon("search", svg)            // <icon name="search" />
 host.Bind("appVersion", &ver)       // 全局变量
 host.Action("quit", fn)             // 全局动作
 host.Func("formatSize", fn)         // 全局函数
@@ -138,6 +138,7 @@ dsl.TryRegister(&Badge{}, dsl.As("tag")) // 返回 error 版本
 
 - [ ] `go build ./...` 通过
 - [ ] `go test ./...` 通过（涉及库代码改动时）
+- [ ] `go run ./cmd/mygo-dsl check <file.mgv>` 校验通过（含自定义组件时在宿主项目内校验）
 - [ ] Load 无错误（错误带 文件:行:列，逐条修复）
 - [ ] 模板中每个变量/动作都能在 ViewModel 或 Host 中找到对应
 - [ ] v-model 字段类型与组件匹配，且非 readonly

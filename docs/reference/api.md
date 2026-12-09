@@ -84,7 +84,7 @@ type ComponentInfo struct {
 }
 ```
 
-`ListComponents()` 用于列出已注册组件（当前为简化实现，CLI `components` 命令完善后提供完整数据）。
+`ListComponents()` 按标签升序列出已注册的全部组件（含属性类型与事件），供 `mygo-dsl components` 命令使用。
 
 ## 内部包
 
