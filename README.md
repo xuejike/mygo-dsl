@@ -1,5 +1,10 @@
 # mygo-dsl
 
+[![CI](https://github.com/xuejike/mygo-dsl/actions/workflows/ci.yml/badge.svg)](https://github.com/xuejike/mygo-dsl/actions/workflows/ci.yml)
+[![Docs](https://github.com/xuejike/mygo-dsl/actions/workflows/deploy-docs.yml/badge.svg)](https://xuejike.github.io/mygo-dsl/)
+[![Go Reference](https://pkg.go.dev/badge/github.com/xuejike/mygo-dsl.svg)](https://pkg.go.dev/github.com/xuejike/mygo-dsl)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 > 面向 [mygo](https://github.com/egoist/mygo) 桌面 UI 框架的 Vue 风格声明式界面 DSL。
 
 用 `.mgv` 模板文件描述界面，用 Go 结构体（ViewModel）承载状态与逻辑，`mygo-dsl` 负责解析、校验并把模板翻译成 mygo 的即时模式 UI 调用。
