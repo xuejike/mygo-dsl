@@ -1,0 +1,862 @@
+// Package expr 实现 DSL 表达式的词法、语法分析与求值。
+package expr
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Expr 是编译后的表达式。
+type Expr interface {
+	Eval(ctx Context) (any, error)
+	String() string
+}
+
+// Context 提供表达式求值所需的外部值。
+type Context interface {
+	GetVar(name string) (any, bool)
+	CallFunc(name string, args []any) (any, error)
+}
+
+// Compile 编译表达式字符串。
+func Compile(src string) (Expr, error) {
+	l := &lexer{src: src}
+	tokens, err := l.tokenize()
+	if err != nil {
+		return nil, err
+	}
+	p := &exprParser{tokens: tokens, src: src}
+	expr, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	if p.pos < len(p.tokens) && p.tokens[p.pos].kind != tokEOF {
+		return nil, fmt.Errorf("位置 %d: 多余的输入", p.tokens[p.pos].pos)
+	}
+	return expr, nil
+}
+
+// 词法分析
+
+type tokenKind int
+
+const (
+	tokEOF tokenKind = iota
+	tokNumber
+	tokString
+	tokBool
+	tokIdent
+	tokPlus
+	tokMinus
+	tokStar
+	tokSlash
+	tokPercent
+	tokEq      // ==
+	tokNeq     // !=
+	tokLt      // <
+	tokLte     // <=
+	tokGt      // >
+	tokGte     // >=
+	tokAnd     // &&
+	tokOr      // ||
+	tokNot     // !
+	tokQuestion // ?
+	tokColon   // :
+	tokDot     // .
+	tokComma   // ,
+	tokLParen  // (
+	tokRParen  // )
+	tokLBracket // [
+	tokRBracket // ]
+)
+
+type token struct {
+	kind tokenKind
+	val  string
+	pos  int // 表达式内偏移
+}
+
+type lexer struct {
+	src  string
+	pos  int
+	line int
+	col  int
+}
+
+func (l *lexer) tokenize() ([]token, error) {
+	var tokens []token
+	for l.pos < len(l.src) {
+		l.skipSpace()
+		if l.pos >= len(l.src) {
+			break
+		}
+		start := l.pos
+		ch := l.src[l.pos]
+
+		switch {
+		case ch == '+':
+			tokens = append(tokens, token{tokPlus, "+", start})
+			l.pos++
+		case ch == '-':
+			tokens = append(tokens, token{tokMinus, "-", start})
+			l.pos++
+		case ch == '*':
+			tokens = append(tokens, token{tokStar, "*", start})
+			l.pos++
+		case ch == '/':
+			tokens = append(tokens, token{tokSlash, "/", start})
+			l.pos++
+		case ch == '%':
+			tokens = append(tokens, token{tokPercent, "%", start})
+			l.pos++
+		case ch == '(':
+			tokens = append(tokens, token{tokLParen, "(", start})
+			l.pos++
+		case ch == ')':
+			tokens = append(tokens, token{tokRParen, ")", start})
+			l.pos++
+		case ch == '[':
+			tokens = append(tokens, token{tokLBracket, "[", start})
+			l.pos++
+		case ch == ']':
+			tokens = append(tokens, token{tokRBracket, "]", start})
+			l.pos++
+		case ch == ',':
+			tokens = append(tokens, token{tokComma, ",", start})
+			l.pos++
+		case ch == '.':
+			tokens = append(tokens, token{tokDot, ".", start})
+			l.pos++
+		case ch == '?':
+			tokens = append(tokens, token{tokQuestion, "?", start})
+			l.pos++
+		case ch == ':':
+			tokens = append(tokens, token{tokColon, ":", start})
+			l.pos++
+		case ch == '=' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '=':
+			tokens = append(tokens, token{tokEq, "==", start})
+			l.pos += 2
+		case ch == '!' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '=':
+			tokens = append(tokens, token{tokNeq, "!=", start})
+			l.pos += 2
+		case ch == '!':
+			tokens = append(tokens, token{tokNot, "!", start})
+			l.pos++
+		case ch == '<' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '=':
+			tokens = append(tokens, token{tokLte, "<=", start})
+			l.pos += 2
+		case ch == '<':
+			tokens = append(tokens, token{tokLt, "<", start})
+			l.pos++
+		case ch == '>' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '=':
+			tokens = append(tokens, token{tokGte, ">=", start})
+			l.pos += 2
+		case ch == '>':
+			tokens = append(tokens, token{tokGt, ">", start})
+			l.pos++
+		case ch == '&' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '&':
+			tokens = append(tokens, token{tokAnd, "&&", start})
+			l.pos += 2
+		case ch == '|' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '|':
+			tokens = append(tokens, token{tokOr, "||", start})
+			l.pos += 2
+		case ch == '"' || ch == '\'':
+			s, err := l.readString()
+			if err != nil {
+				return nil, err
+			}
+			tokens = append(tokens, token{tokString, s, start})
+		case isDigit(ch):
+			num := l.readNumber()
+			tokens = append(tokens, token{tokNumber, num, start})
+		case isIdentStart(ch):
+			ident := l.readIdent()
+			if ident == "true" || ident == "false" {
+				tokens = append(tokens, token{tokBool, ident, start})
+			} else {
+				tokens = append(tokens, token{tokIdent, ident, start})
+			}
+		default:
+			return nil, fmt.Errorf("位置 %d: 意外字符 %q", l.pos, string(ch))
+		}
+	}
+	tokens = append(tokens, token{tokEOF, "", l.pos})
+	return tokens, nil
+}
+
+func (l *lexer) skipSpace() {
+	for l.pos < len(l.src) {
+		r, size := utf8.DecodeRuneInString(l.src[l.pos:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		l.pos += size
+	}
+}
+
+func (l *lexer) readString() (string, error) {
+	quote := l.src[l.pos]
+	l.pos++
+	var buf strings.Builder
+	for l.pos < len(l.src) {
+		ch := l.src[l.pos]
+		if ch == '\\' {
+			l.pos++
+			if l.pos >= len(l.src) {
+				return "", fmt.Errorf("位置 %d: 字符串未终止", l.pos)
+			}
+			switch l.src[l.pos] {
+			case 'n':
+				buf.WriteByte('\n')
+			case 't':
+				buf.WriteByte('\t')
+			case '\\':
+				buf.WriteByte('\\')
+			case '\'':
+				buf.WriteByte('\'')
+			case '"':
+				buf.WriteByte('"')
+			default:
+				buf.WriteByte(l.src[l.pos])
+			}
+			l.pos++
+			continue
+		}
+		if ch == quote {
+			l.pos++
+			return buf.String(), nil
+		}
+		buf.WriteByte(ch)
+		l.pos++
+	}
+	return "", fmt.Errorf("位置 %d: 字符串未终止", l.pos)
+}
+
+func (l *lexer) readNumber() string {
+	start := l.pos
+	for l.pos < len(l.src) && (isDigit(l.src[l.pos]) || l.src[l.pos] == '.') {
+		l.pos++
+	}
+	return l.src[start:l.pos]
+}
+
+func (l *lexer) readIdent() string {
+	start := l.pos
+	for l.pos < len(l.src) && isIdentPart(l.src[l.pos]) {
+		l.pos++
+	}
+	return l.src[start:l.pos]
+}
+
+func isDigit(ch byte) bool {
+	return ch >= '0' && ch <= '9'
+}
+
+func isIdentStart(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '$'
+}
+
+func isIdentPart(ch byte) bool {
+	return isIdentStart(ch) || isDigit(ch)
+}
+
+// 语法分析（递归下降）
+
+type exprParser struct {
+	tokens []token
+	pos    int
+	src    string
+}
+
+func (p *exprParser) peek() token {
+	if p.pos >= len(p.tokens) {
+		return token{kind: tokEOF}
+	}
+	return p.tokens[p.pos]
+}
+
+func (p *exprParser) advance() token {
+	t := p.peek()
+	p.pos++
+	return t
+}
+
+func (p *exprParser) expect(kind tokenKind) (token, error) {
+	t := p.peek()
+	if t.kind != kind {
+		return t, fmt.Errorf("位置 %d: 期望 %v，得到 %q", t.pos, kindName(kind), t.val)
+	}
+	p.pos++
+	return t, nil
+}
+
+func kindName(k tokenKind) string {
+	switch k {
+	case tokEOF:
+		return "EOF"
+	case tokNumber:
+		return "数字"
+	case tokString:
+		return "字符串"
+	case tokBool:
+		return "布尔"
+	case tokIdent:
+		return "标识符"
+	case tokRParen:
+		return ")";
+	case tokRBracket:
+		return "]"
+	default:
+		return fmt.Sprintf("token(%d)", k)
+	}
+}
+
+func (p *exprParser) parseExpr() (Expr, error) {
+	return p.parseTernary()
+}
+
+func (p *exprParser) parseTernary() (Expr, error) {
+	cond, err := p.parseOr()
+	if err != nil {
+		return nil, err
+	}
+	if p.peek().kind == tokQuestion {
+		p.advance()
+		then, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(tokColon); err != nil {
+			return nil, err
+		}
+		else_, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		return &ternaryExpr{cond: cond, then: then, else_: else_}, nil
+	}
+	return cond, nil
+}
+
+func (p *exprParser) parseOr() (Expr, error) {
+	left, err := p.parseAnd()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokOr {
+		p.advance()
+		right, err := p.parseAnd()
+		if err != nil {
+			return nil, err
+		}
+		left = &binaryExpr{op: "||", left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseAnd() (Expr, error) {
+	left, err := p.parseEquality()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokAnd {
+		p.advance()
+		right, err := p.parseEquality()
+		if err != nil {
+			return nil, err
+		}
+		left = &binaryExpr{op: "&&", left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseEquality() (Expr, error) {
+	left, err := p.parseComparison()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokEq || p.peek().kind == tokNeq {
+		op := p.advance().val
+		right, err := p.parseComparison()
+		if err != nil {
+			return nil, err
+		}
+		left = &binaryExpr{op: op, left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseComparison() (Expr, error) {
+	left, err := p.parseAdd()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		k := p.peek().kind
+		if k == tokLt || k == tokLte || k == tokGt || k == tokGte {
+			op := p.advance().val
+			right, err := p.parseAdd()
+			if err != nil {
+				return nil, err
+			}
+			left = &binaryExpr{op: op, left: left, right: right}
+		} else {
+			break
+		}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseAdd() (Expr, error) {
+	left, err := p.parseMul()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokPlus || p.peek().kind == tokMinus {
+		op := p.advance().val
+		right, err := p.parseMul()
+		if err != nil {
+			return nil, err
+		}
+		left = &binaryExpr{op: op, left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseMul() (Expr, error) {
+	left, err := p.parseUnary()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokStar || p.peek().kind == tokSlash || p.peek().kind == tokPercent {
+		op := p.advance().val
+		right, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		left = &binaryExpr{op: op, left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseUnary() (Expr, error) {
+	if p.peek().kind == tokNot {
+		p.advance()
+		operand, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		return &unaryExpr{op: "!", operand: operand}, nil
+	}
+	if p.peek().kind == tokMinus {
+		p.advance()
+		operand, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		return &unaryExpr{op: "-", operand: operand}, nil
+	}
+	return p.parsePostfix()
+}
+
+func (p *exprParser) parsePostfix() (Expr, error) {
+	expr, err := p.parsePrimary()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if p.peek().kind == tokDot {
+			p.advance()
+			name, err := p.expect(tokIdent)
+			if err != nil {
+				return nil, err
+			}
+			if p.peek().kind == tokLParen {
+				// 方法调用
+				p.advance()
+				args, err := p.parseArgList()
+				if err != nil {
+					return nil, err
+				}
+				if _, err := p.expect(tokRParen); err != nil {
+					return nil, err
+				}
+				expr = &methodCallExpr{obj: expr, method: name.val, args: args}
+			} else {
+				expr = &memberExpr{obj: expr, name: name.val}
+			}
+		} else if p.peek().kind == tokLParen {
+			// 函数调用
+			if ident, ok := expr.(*identExpr); ok {
+				p.advance()
+				args, err := p.parseArgList()
+				if err != nil {
+					return nil, err
+				}
+				if _, err := p.expect(tokRParen); err != nil {
+					return nil, err
+				}
+				expr = &callExpr{name: ident.name, args: args}
+			} else {
+				break
+			}
+		} else {
+			break
+		}
+	}
+	return expr, nil
+}
+
+func (p *exprParser) parseArgList() ([]Expr, error) {
+	var args []Expr
+	if p.peek().kind == tokRParen {
+		return args, nil
+	}
+	arg, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, arg)
+	for p.peek().kind == tokComma {
+		p.advance()
+		arg, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, arg)
+	}
+	return args, nil
+}
+
+func (p *exprParser) parsePrimary() (Expr, error) {
+	t := p.peek()
+	switch t.kind {
+	case tokNumber:
+		p.advance()
+		f, err := strconv.ParseFloat(t.val, 64)
+		if err != nil {
+			return nil, fmt.Errorf("位置 %d: 无效数字 %q", t.pos, t.val)
+		}
+		return &literalExpr{val: f}, nil
+	case tokString:
+		p.advance()
+		return &literalExpr{val: t.val}, nil
+	case tokBool:
+		p.advance()
+		return &literalExpr{val: t.val == "true"}, nil
+	case tokIdent:
+		p.advance()
+		return &identExpr{name: t.val}, nil
+	case tokLParen:
+		p.advance()
+		expr, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(tokRParen); err != nil {
+			return nil, err
+		}
+		return expr, nil
+	case tokLBracket:
+		p.advance()
+		return p.parseArray()
+	default:
+		return nil, fmt.Errorf("位置 %d: 意外的 %q", t.pos, t.val)
+	}
+}
+
+func (p *exprParser) parseArray() (Expr, error) {
+	var elems []Expr
+	if p.peek().kind == tokRBracket {
+		p.advance()
+		return &arrayExpr{elems: elems}, nil
+	}
+	elem, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	elems = append(elems, elem)
+	for p.peek().kind == tokComma {
+		p.advance()
+		elem, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		elems = append(elems, elem)
+	}
+	if _, err := p.expect(tokRBracket); err != nil {
+		return nil, err
+	}
+	return &arrayExpr{elems: elems}, nil
+}
+
+// 表达式节点类型
+
+type literalExpr struct{ val any }
+
+func (e *literalExpr) Eval(ctx Context) (any, error) { return e.val, nil }
+func (e *literalExpr) String() string                { return fmt.Sprintf("%v", e.val) }
+
+type identExpr struct{ name string }
+
+func (e *identExpr) Eval(ctx Context) (any, error) {
+	v, ok := ctx.GetVar(e.name)
+	if !ok {
+		return nil, fmt.Errorf("未定义变量 %q", e.name)
+	}
+	return v, nil
+}
+func (e *identExpr) String() string { return e.name }
+
+type binaryExpr struct {
+	op    string
+	left  Expr
+	right Expr
+}
+
+func (e *binaryExpr) Eval(ctx Context) (any, error) {
+	l, err := e.left.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// 短路求值
+	if e.op == "&&" {
+		if !toBool(l) {
+			return false, nil
+		}
+		r, err := e.right.Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return toBool(r), nil
+	}
+	if e.op == "||" {
+		if toBool(l) {
+			return true, nil
+		}
+		r, err := e.right.Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return toBool(r), nil
+	}
+	r, err := e.right.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return evalBinary(e.op, l, r)
+}
+func (e *binaryExpr) String() string { return fmt.Sprintf("(%s %s %s)", e.left, e.op, e.right) }
+
+type unaryExpr struct {
+	op      string
+	operand Expr
+}
+
+func (e *unaryExpr) Eval(ctx Context) (any, error) {
+	v, err := e.operand.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	switch e.op {
+	case "!":
+		return !toBool(v), nil
+	case "-":
+		f, ok := toFloat(v)
+		if !ok {
+			return nil, fmt.Errorf("一元 - 需要数字")
+		}
+		return -f, nil
+	}
+	return nil, fmt.Errorf("未知一元运算符 %q", e.op)
+}
+func (e *unaryExpr) String() string { return fmt.Sprintf("(%s%s)", e.op, e.operand) }
+
+type ternaryExpr struct {
+	cond   Expr
+	then   Expr
+	else_  Expr
+}
+
+func (e *ternaryExpr) Eval(ctx Context) (any, error) {
+	c, err := e.cond.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if toBool(c) {
+		return e.then.Eval(ctx)
+	}
+	return e.else_.Eval(ctx)
+}
+func (e *ternaryExpr) String() string { return fmt.Sprintf("(%s ? %s : %s)", e.cond, e.then, e.else_) }
+
+type memberExpr struct {
+	obj  Expr
+	name string
+}
+
+func (e *memberExpr) Eval(ctx Context) (any, error) {
+	obj, err := e.obj.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// 支持 theme.xxx 等成员访问
+	if m, ok := obj.(MemberAccessor); ok {
+		return m.GetMember(e.name)
+	}
+	return nil, fmt.Errorf("类型不支持成员访问 .%s", e.name)
+}
+func (e *memberExpr) String() string { return fmt.Sprintf("%s.%s", e.obj, e.name) }
+
+type methodCallExpr struct {
+	obj    Expr
+	method string
+	args   []Expr
+}
+
+func (e *methodCallExpr) Eval(ctx Context) (any, error) {
+	obj, err := e.obj.Eval(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var argVals []any
+	for _, a := range e.args {
+		v, err := a.Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		argVals = append(argVals, v)
+	}
+	if m, ok := obj.(MethodCaller); ok {
+		return m.CallMethod(e.method, argVals)
+	}
+	return nil, fmt.Errorf("类型不支持方法调用 .%s()", e.method)
+}
+func (e *methodCallExpr) String() string { return fmt.Sprintf("%s.%s(...)", e.obj, e.method) }
+
+type callExpr struct {
+	name string
+	args []Expr
+}
+
+func (e *callExpr) Eval(ctx Context) (any, error) {
+	var argVals []any
+	for _, a := range e.args {
+		v, err := a.Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		argVals = append(argVals, v)
+	}
+	return ctx.CallFunc(e.name, argVals)
+}
+func (e *callExpr) String() string { return fmt.Sprintf("%s(...)", e.name) }
+
+type arrayExpr struct{ elems []Expr }
+
+func (e *arrayExpr) Eval(ctx Context) (any, error) {
+	var result []any
+	for _, el := range e.elems {
+		v, err := el.Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, v)
+	}
+	return result, nil
+}
+func (e *arrayExpr) String() string { return "[...]" }
+
+// MemberAccessor 支持成员访问的接口。
+type MemberAccessor interface {
+	GetMember(name string) (any, error)
+}
+
+// MethodCaller 支持方法调用的接口。
+type MethodCaller interface {
+	CallMethod(name string, args []any) (any, error)
+}
+
+// 辅助函数
+
+func toBool(v any) bool {
+	switch val := v.(type) {
+	case bool:
+		return val
+	case float64:
+		return val != 0
+	case int:
+		return val != 0
+	case string:
+		return val != ""
+	case nil:
+		return false
+	default:
+		return true
+	}
+}
+
+func toFloat(v any) (float64, bool) {
+	switch val := v.(type) {
+	case float64:
+		return val, true
+	case int:
+		return float64(val), true
+	default:
+		return 0, false
+	}
+}
+
+func evalBinary(op string, l, r any) (any, error) {
+	// 字符串拼接
+	if op == "+" {
+		if ls, ok := l.(string); ok {
+			if rs, ok := r.(string); ok {
+				return ls + rs, nil
+			}
+		}
+	}
+	// 比较
+	switch op {
+	case "==":
+		return fmt.Sprintf("%v", l) == fmt.Sprintf("%v", r), nil
+	case "!=":
+		return fmt.Sprintf("%v", l) != fmt.Sprintf("%v", r), nil
+	}
+	// 数字运算
+	lf, lok := toFloat(l)
+	rf, rok := toFloat(r)
+	if !lok || !rok {
+		return nil, fmt.Errorf("运算符 %s 需要数字操作数", op)
+	}
+	switch op {
+	case "+":
+		return lf + rf, nil
+	case "-":
+		return lf - rf, nil
+	case "*":
+		return lf * rf, nil
+	case "/":
+		if rf == 0 {
+			return nil, fmt.Errorf("除以零")
+		}
+		return lf / rf, nil
+	case "%":
+		if rf == 0 {
+			return nil, fmt.Errorf("除以零")
+		}
+		return float64(int(lf) % int(rf)), nil
+	case "<":
+		return lf < rf, nil
+	case "<=":
+		return lf <= rf, nil
+	case ">":
+		return lf > rf, nil
+	case ">=":
+		return lf >= rf, nil
+	}
+	return nil, fmt.Errorf("未知运算符 %q", op)
+}

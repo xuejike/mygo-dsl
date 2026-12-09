@@ -1,0 +1,40 @@
+<template name="settings" theme="onevra">
+  <column padding="20" gap="14" fill>
+    <text font-size="18">设置</text>
+
+    <tabs v-model="tab" :labels="['通用', '声音', '关于']" segmented />
+
+    <!-- 通用页 -->
+    <column v-if="tab == 0" gap="12">
+      <switch v-model="autoStart" label="开机自启" />
+      <text-input v-model="query" placeholder="搜索设置…" @submit="search" />
+      <text color="text-muted" font-size="12">当前关键词：{{ query }}</text>
+    </column>
+
+    <!-- 声音页 -->
+    <column v-else-if="tab == 1" gap="12">
+      <row gap="8" align="center">
+        <text grow="1">音量</text>
+        <number-input v-model="volume" min="0" max="100" step="5" width="120" />
+      </row>
+      <text color="text-muted" font-size="12">当前音量：{{ volume }}</text>
+    </column>
+
+    <!-- 关于页 -->
+    <column v-else gap="8">
+      <text>mygo-dsl 示例面板</text>
+      <text color="text-muted" font-size="12">模板驱动 · ViewModel 绑定 · 快捷键</text>
+    </column>
+
+    <divider />
+
+    <row gap="8">
+      <button variant="primary" @click="save">保存</button>
+      <text color="text-muted" font-size="12" grow="1">提示：Cmd/Ctrl+S 也可保存</text>
+    </row>
+  </column>
+</template>
+
+<shortcuts>
+  <shortcut mod="Cmd" key="S" global @press="save" />
+</shortcuts>

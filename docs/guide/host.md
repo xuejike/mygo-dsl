@@ -1,0 +1,113 @@
+# Host 宿主注册表
+
+`Host` 承载**不属于某个 ViewModel** 的全局能力：翻译、主题、图标、全局变量/动作/函数。通过 `dsl.WithHost(h)` 传入。
+
+```go
+host := dsl.NewHost()
+host.Translate(i18n.T)
+host.RegisterBuiltinFunctions()
+host.Icon("search", searchSVG)
+
+doc, err := dsl.Load(fsys, files,
+    dsl.WithHost(host),
+    dsl.WithViewModel("settings", &SettingsVM{}),
+)
+```
+
+表达式解析顺序：**ViewModel 优先，Host 兜底**（变量、函数、动作均如此）。
+
+## 翻译：Translate
+
+```go
+host.Translate(func(key string, args ...any) string {
+    return i18n.T(key, args...)
+})
+```
+
+注册后模板中可用 `t()` 函数：
+
+```vue
+<text>{{ t('settings.title') }}</text>
+<text>{{ t('items.count', len(items)) }}</text>
+```
+
+整数参数自动从 `float64` 转为 `int`，方便 `%d` 格式化。
+
+## 内置函数：RegisterBuiltinFunctions
+
+```go
+host.RegisterBuiltinFunctions()
+```
+
+| 函数 | 说明 |
+| --- | --- |
+| `range(n)` | 生成 `[0, 1, ..., n-1]`，常用于 `v-for` |
+| `len(x)` | 切片/数组/映射/字符串长度 |
+
+::: warning
+`range` / `len` 不是默认注册的，需要显式调用 `RegisterBuiltinFunctions()`（或自行 `host.Func` 注册同名函数）。
+:::
+
+## 图标与图片
+
+```go
+host.Icon("search", searchSVG)      // *ui.SVG
+host.Image("avatar", avatarBitmapFn) // func(int) *ui.Bitmap
+```
+
+```vue
+<icon src="search" size="16" />
+```
+
+## 全局变量 / 动作 / 函数
+
+```go
+host.Bind("appVersion", &version)              // 变量：表达式中可用 appVersion
+host.Action("quit", func(args []any) error {   // 动作：@press="quit"
+    return requestQuit() // 宿主自己的退出逻辑
+})
+host.Func("formatSize", func(args []any) (any, error) { // 函数：{{ formatSize(n) }}
+    return humanize.Bytes(uint64(args[0].(float64))), nil
+})
+```
+
+重复注册同名项返回 error。
+
+## 特殊动作 toggle
+
+提供 Host 后，事件可直接翻转布尔字段：
+
+```vue
+<button @click="toggle('autoStart')">切换自启</button>
+```
+
+目标字段不存在或不是 `bool` 时报错。
+
+## 主题注册
+
+```go
+host.Theme("dark", func() { /* 应用深色主题 */ })
+```
+
+::: tip 当前状态
+主题注册接口已预留；模板 `theme` 属性目前统一应用内置 onevra 主题。
+:::
+
+## 依赖注入：WithProvide
+
+`WithProvide` 提供宿主依赖对象，注入到**自定义组件**的接口/指针字段：
+
+```go
+doc, err := dsl.Load(fsys, files,
+    dsl.WithProvide(db, logger),
+)
+```
+
+详见 [自定义组件](/guide/custom-components)。
+
+## 其他 Load 选项
+
+| 选项 | 作用 |
+| --- | --- |
+| `WithLenient()` | 宽松模式：未绑定视图用 mock 值占位 |
+| `WithoutGlobals()` | 忽略全局注册的自定义组件（测试隔离） |
