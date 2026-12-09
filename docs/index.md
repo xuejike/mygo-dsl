@@ -36,3 +36,7 @@ features:
     title: 独立预览器
     details: mygo-dsl-preview 免写 Go 代码预览模板，保存即热重载，宽松模式用 mock 值占位。
 ---
+
+## 项目定位
+
+mygo-dsl **只是一层 DSL，不增加新组件**：它把 `.mgv` 模板翻译成 [mygo](https://github.com/egoist/mygo) UI 框架与 [onevra](https://github.com/oneo-me/onevra) 组件库的既有调用。全部内置组件都是对 mygo / onevra 现有能力的映射，本项目不实现任何新的 UI 组件；「自定义组件」也只是宿主把**自己的组件**接入模板的注册机制，组件实现仍在宿主侧。

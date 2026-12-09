@@ -7,6 +7,8 @@ description: 编写与校验 mygo-dsl 的 .mgv 界面模板和 Go ViewModel 绑�
 
 mygo-dsl 是面向 mygo 桌面 UI 框架的 Vue 风格声明式 DSL：`.mgv` 模板描述界面，Go 结构体（ViewModel）承载状态与逻辑。模块路径 `github.com/xuejike/mygo-dsl`，公开 API 在 `dsl` 包。
 
+**项目定位：只加 DSL，不加组件。** 内置组件全部映射自 mygo `ui` 与 onevra 组件库的既有能力，本项目不实现新的 UI 组件；自定义组件是宿主注册自己组件的机制。不要向本库添加新组件实现——需要新组件时，在宿主侧实现并通过 `dsl.Register` 注册。
+
 ## 工作流程
 
 1. **写模板**：新建/修改 `.mgv` 文件（语法见下）。

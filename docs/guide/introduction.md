@@ -2,6 +2,10 @@
 
 **mygo-dsl** 是面向 [mygo](https://github.com/egoist/mygo) 桌面 UI 框架的声明式界面 DSL。它把「界面长什么样」放进 `.mgv` 模板文件，把「状态和逻辑」留在 Go 结构体（ViewModel）里，由库负责解析、校验和渲染翻译。
 
+::: tip 项目定位：只加 DSL，不加组件
+mygo-dsl **只是一层 DSL，不提供任何新的 UI 组件**。全部内置组件都是对 [mygo](https://github.com/egoist/mygo) `ui` 与 [onevra](https://github.com/oneo-me/onevra) 组件库既有能力的映射；[自定义组件](/guide/custom-components)也只是宿主把**自己实现的组件**接入模板的注册机制，组件本身仍由宿主实现。
+:::
+
 ## 为什么需要它
 
 mygo 是即时模式（immediate mode）UI 框架：每帧用 Go 代码重新描述界面。手写 `ui.Column(c).Padding(16).Children(...)` 没有问题，但当界面复杂后：

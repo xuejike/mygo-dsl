@@ -3,6 +3,7 @@ package dsl
 import (
 	"fmt"
 	"reflect"
+	"sort"
 	"sync"
 	"unicode"
 
@@ -317,12 +318,25 @@ func RegisterFunc(name string, fn any) {
 	// 简化：函数式组件不做类型校验
 }
 
-// ListComponents 列出已注册的全部组件。
+// ListComponents 列出已注册的全部组件（按标签升序）。
 func ListComponents() []ComponentInfo {
 	globalMu.RLock()
 	defer globalMu.RUnlock()
-	// 简化
-	return nil
+	comps := globalRegistry.All()
+	out := make([]ComponentInfo, 0, len(comps))
+	for _, c := range comps {
+		info := ComponentInfo{Tag: c.Tag, Events: c.Events, IsContainer: c.IsContainer}
+		names := make([]string, 0, len(c.Props))
+		for name := range c.Props {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			info.Props = append(info.Props, PropInfo{Name: name, Type: c.Props[name].Type.String()})
+		}
+		out = append(out, info)
+	}
+	return out
 }
 
 // ComponentInfo 描述一个已注册的组件。

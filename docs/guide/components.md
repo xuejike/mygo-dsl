@@ -2,6 +2,10 @@
 
 全部内置组件及其属性、事件。属性类型在 `Load` 阶段校验（静态值），动态属性（`:prop`）每帧求值。
 
+::: tip 只加 DSL，不加组件
+内置组件全部是对 [mygo](https://github.com/egoist/mygo) `ui` 与 [onevra](https://github.com/oneo-me/onevra) 既有组件的模板映射，本项目不提供新的 UI 组件。需要新组件时请在宿主侧实现并用 `dsl.Register` 注册，见 [自定义组件](/guide/custom-components)。
+:::
+
 ## 通用布局属性
 
 以下属性适用于大多数组件（column / row / scroll / text / button / text-input / list 等）：

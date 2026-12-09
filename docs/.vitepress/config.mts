@@ -14,6 +14,7 @@ export default defineConfig({
       { text: '指南', link: '/guide/introduction', activeMatch: '/guide/' },
       { text: '参考', link: '/reference/api', activeMatch: '/reference/' },
       { text: 'Agent Skill', link: '/skill' },
+      { text: 'mygo', link: 'https://github.com/egoist/mygo' },
       { text: 'GitHub', link: 'https://github.com/xuejike/mygo-dsl' }
     ],
 
@@ -87,7 +88,7 @@ export default defineConfig({
     },
 
     footer: {
-      message: '基于 MIT 许可发布',
+      message: '基于 MIT 许可发布 · 构建于 <a href="https://github.com/egoist/mygo" target="_blank">mygo</a> 与 <a href="https://github.com/oneo-me/onevra" target="_blank">onevra</a>',
       copyright: 'Copyright © 2026 xuejike'
     }
   }

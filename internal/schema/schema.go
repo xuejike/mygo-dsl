@@ -3,6 +3,7 @@ package schema
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -72,6 +73,20 @@ func (r *Registry) Register(c *Component) {
 // Lookup 查找组件。
 func (r *Registry) Lookup(tag string) *Component {
 	return r.components[tag]
+}
+
+// All 返回按标签升序排列的全部组件。
+func (r *Registry) All() []*Component {
+	tags := make([]string, 0, len(r.components))
+	for tag := range r.components {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	out := make([]*Component, 0, len(tags))
+	for _, tag := range tags {
+		out = append(out, r.components[tag])
+	}
+	return out
 }
 
 // AddHostComponent 添加宿主注册的组件。
