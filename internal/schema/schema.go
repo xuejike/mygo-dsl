@@ -1,4 +1,5 @@
 // Package schema 定义组件的属性表与校验。
+// 内置组件的属性表由 ext.Spec 生成（见 internal/mygoui），不再手写。
 package schema
 
 import (
@@ -6,6 +7,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/xuejike/mygo-dsl/dsl/ext"
+	"github.com/xuejike/mygo-dsl/internal/mygoui"
 )
 
 // PropType 属性类型。
@@ -18,6 +22,9 @@ const (
 	TypeBool
 	TypeColor
 	TypeFloatList // 如 padding="16 18"
+	TypeList      // 数组（对象数组），须动态绑定
+	TypeStrings   // 字符串数组，须动态绑定
+	TypeAny       // 任意类型
 )
 
 func (t PropType) String() string {
@@ -34,6 +41,12 @@ func (t PropType) String() string {
 		return "color"
 	case TypeFloatList:
 		return "float[]"
+	case TypeList:
+		return "list"
+	case TypeStrings:
+		return "string[]"
+	case TypeAny:
+		return "any"
 	default:
 		return "unknown"
 	}
@@ -49,10 +62,13 @@ type Prop struct {
 
 // Component 定义一个组件的 schema。
 type Component struct {
-	Tag      string
-	Props    map[string]*Prop
-	Events   []string
+	Tag         string
+	Props       map[string]*Prop
+	Events      []string
 	IsContainer bool
+	// Spec 指向声明式组件描述（ext.Define 注册的组件）；
+	// 宿主 Go 结构体组件为 nil。
+	Spec *ext.Spec
 }
 
 // Registry 组件注册表。
@@ -144,188 +160,85 @@ func ConvertStaticValue(val string, typ PropType) (any, error) {
 			nums = append(nums, f)
 		}
 		return nums, nil
+	case TypeList, TypeStrings:
+		return nil, fmt.Errorf("数组类型不支持静态值，请用 :属性 动态绑定")
+	case TypeAny:
+		return val, nil
 	default:
 		return val, nil
 	}
 }
 
-// InitBuiltinComponents 注册全部内置组件。
+// FromSpec 由 ext.Spec 生成组件 schema（属性表、事件、容器标记）。
+func FromSpec(s *ext.Spec) *Component {
+	c := &Component{
+		Tag:         s.Tag,
+		Props:       make(map[string]*Prop, len(s.Props)),
+		Events:      s.Events,
+		IsContainer: s.Container,
+		Spec:        s,
+	}
+	for _, p := range s.Props {
+		c.Props[p.Name] = &Prop{
+			Name:     p.Name,
+			Type:     FromExtPropType(p.Type),
+			Required: p.Required,
+			Default:  p.Default,
+		}
+	}
+	return c
+}
+
+// FromExtPropType 把 ext.PropType 映射为 schema.PropType。
+func FromExtPropType(t ext.PropType) PropType {
+	switch t {
+	case ext.String:
+		return TypeString
+	case ext.Int:
+		return TypeInt
+	case ext.Float:
+		return TypeFloat
+	case ext.Bool:
+		return TypeBool
+	case ext.Color:
+		return TypeColor
+	case ext.FloatList:
+		return TypeFloatList
+	case ext.List:
+		return TypeList
+	case ext.Strings:
+		return TypeStrings
+	case ext.Any:
+		return TypeAny
+	default:
+		return TypeString
+	}
+}
+
+// InitBuiltinComponents 返回全部内置组件的注册表（由 mygoui 的 Spec 生成）。
+// 包括手写 Spec 和自动生成的 Spec（通过 ext.Define 注册），
+// 并合并生成器的补充属性（SupplementProps）。
 func InitBuiltinComponents() *Registry {
 	r := NewRegistry()
-
-	// column
-	r.Register(&Component{
-		Tag: "column",
-		Props: map[string]*Prop{
-			"padding":    {Name: "padding", Type: TypeFloatList},
-			"gap":        {Name: "gap", Type: TypeFloat},
-			"grow":       {Name: "grow", Type: TypeFloat},
-			"fill":       {Name: "fill", Type: TypeBool},
-			"width":      {Name: "width", Type: TypeFloat},
-			"align":      {Name: "align", Type: TypeString},
-			"radius":     {Name: "radius", Type: TypeFloat},
-			"background": {Name: "background", Type: TypeColor},
-			"border":     {Name: "border", Type: TypeString},
-		},
-		IsContainer: true,
-	})
-
-	// row
-	r.Register(&Component{
-		Tag: "row",
-		Props: map[string]*Prop{
-			"padding":    {Name: "padding", Type: TypeFloatList},
-			"gap":        {Name: "gap", Type: TypeFloat},
-			"grow":       {Name: "grow", Type: TypeFloat},
-			"fill":       {Name: "fill", Type: TypeBool},
-			"width":      {Name: "width", Type: TypeFloat},
-			"align":      {Name: "align", Type: TypeString},
-			"radius":     {Name: "radius", Type: TypeFloat},
-			"background": {Name: "background", Type: TypeColor},
-			"border":     {Name: "border", Type: TypeString},
-		},
-		IsContainer: true,
-	})
-
-	// scroll
-	r.Register(&Component{
-		Tag: "scroll",
-		Props: map[string]*Prop{
-			"padding": {Name: "padding", Type: TypeFloatList},
-			"grow":    {Name: "grow", Type: TypeFloat},
-			"fill":    {Name: "fill", Type: TypeBool},
-		},
-		IsContainer: true,
-	})
-
-	// divider
-	r.Register(&Component{
-		Tag:     "divider",
-		Props:   map[string]*Prop{},
-	})
-
-	// text
-	r.Register(&Component{
-		Tag: "text",
-		Props: map[string]*Prop{
-			"padding":     {Name: "padding", Type: TypeFloatList},
-			"font-size":   {Name: "font-size", Type: TypeFloat},
-			"color":       {Name: "color", Type: TypeColor},
-			"single-line": {Name: "single-line", Type: TypeBool},
-			"grow":        {Name: "grow", Type: TypeFloat},
-			"width":       {Name: "width", Type: TypeFloat},
-			"cursor":      {Name: "cursor", Type: TypeString},
-		},
-		IsContainer: true, // 文本节点可以有插值子节点
-	})
-
-	// icon
-	r.Register(&Component{
-		Tag: "icon",
-		Props: map[string]*Prop{
-			"src":   {Name: "src", Type: TypeString},
-			"size":  {Name: "size", Type: TypeFloat},
-			"color": {Name: "color", Type: TypeColor},
-		},
-	})
-
-	// image
-	r.Register(&Component{
-		Tag: "image",
-		Props: map[string]*Prop{
-			"src":    {Name: "src", Type: TypeString},
-			"width":  {Name: "width", Type: TypeFloat},
-			"height": {Name: "height", Type: TypeFloat},
-		},
-	})
-
-	// button
-	r.Register(&Component{
-		Tag: "button",
-		Props: map[string]*Prop{
-			"variant": {Name: "variant", Type: TypeString},
-			"label":   {Name: "label", Type: TypeString},
-			"grow":    {Name: "grow", Type: TypeFloat},
-		},
-		Events:      []string{"click"},
-		IsContainer: true,
-	})
-
-	// switch
-	r.Register(&Component{
-		Tag: "switch",
-		Props: map[string]*Prop{
-			"hide-label": {Name: "hide-label", Type: TypeBool},
-		},
-		Events: []string{"change"},
-	})
-
-	// tabs
-	r.Register(&Component{
-		Tag: "tabs",
-		Props: map[string]*Prop{
-			"underline":  {Name: "underline", Type: TypeBool},
-			"segmented":  {Name: "segmented", Type: TypeBool},
-		},
-		IsContainer: true,
-	})
-
-	// number-input
-	r.Register(&Component{
-		Tag: "number-input",
-		Props: map[string]*Prop{
-			"bind":        {Name: "bind", Type: TypeString},
-			"grow":        {Name: "grow", Type: TypeFloat},
-			"placeholder": {Name: "placeholder", Type: TypeString},
-		},
-		Events: []string{"change", "submit"},
-	})
-
-	// text-input
-	r.Register(&Component{
-		Tag: "text-input",
-		Props: map[string]*Prop{
-			"bind":        {Name: "bind", Type: TypeString},
-			"grow":        {Name: "grow", Type: TypeFloat},
-			"font-size":   {Name: "font-size", Type: TypeFloat},
-			"placeholder": {Name: "placeholder", Type: TypeString},
-			"label":       {Name: "label", Type: TypeString},
-			"bare":        {Name: "bare", Type: TypeBool},
-		},
-		Events: []string{"change", "submit"},
-	})
-
-	// list
-	r.Register(&Component{
-		Tag: "list",
-		Props: map[string]*Prop{
-			"state":       {Name: "state", Type: TypeString},
-			"count":       {Name: "count", Type: TypeInt},
-			"selected":    {Name: "selected", Type: TypeString},
-			"keep-accent": {Name: "keep-accent", Type: TypeBool},
-			"key":         {Name: "key", Type: TypeString},
-			"label":       {Name: "label", Type: TypeString},
-			"source":      {Name: "source", Type: TypeString},
-			"grow":        {Name: "grow", Type: TypeFloat},
-			"padding":     {Name: "padding", Type: TypeFloatList},
-		},
-		Events:      []string{"submit", "change"},
-		IsContainer: true,
-	})
-
-	// item：list 的行模板（作用域变量 i 为行号）
-	r.Register(&Component{
-		Tag:         "item",
-		Props:       map[string]*Prop{},
-		IsContainer: true,
-	})
-
-	// empty：list 的空态内容
-	r.Register(&Component{
-		Tag:         "empty",
-		Props:       map[string]*Prop{},
-		IsContainer: true,
-	})
-
+	// 使用 ext.Specs("") 获取所有核心组件（手写 + 生成）
+	for _, s := range ext.Specs("") {
+		r.Register(FromSpec(s))
+	}
+	// 合并生成器补充属性到已注册组件
+	for tag, extraProps := range mygoui.SupplementProps {
+		comp := r.Lookup(tag)
+		if comp == nil {
+			continue
+		}
+		for _, ep := range extraProps {
+			if _, exists := comp.Props[ep.Name]; exists {
+				continue // 手写已声明，跳过
+			}
+			comp.Props[ep.Name] = &Prop{
+				Name: ep.Name,
+				Type: FromExtPropType(ep.Type),
+			}
+		}
+	}
 	return r
 }

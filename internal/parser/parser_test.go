@@ -208,8 +208,44 @@ func TestParseBasicTemplate(t *testing.T) {
 				if input == nil {
 					t.Fatal("未找到 text-input")
 				}
-				if input.VModel != "query" {
-					t.Errorf("VModel = %q，期望 query", input.VModel)
+				if len(input.VModels) != 1 || input.VModels[0].Name != "" || input.VModels[0].Expr != "query" {
+					t.Errorf("VModels = %+v，期望无参 v-model=\"query\"", input.VModels)
+				}
+			},
+		},
+		{
+			name: "v-model 带参数",
+			input: `<template name="x">
+  <range-slider v-model:low="a" v-model:high="b" />
+</template>`,
+			check: func(t *testing.T, tpls []*Template, scs []*Shortcut) {
+				rs := findNode(tpls[0].Root, "range-slider")
+				if rs == nil {
+					t.Fatal("未找到 range-slider")
+				}
+				if len(rs.VModels) != 2 {
+					t.Fatalf("期望 2 个 v-model，得到 %d", len(rs.VModels))
+				}
+				if rs.VModels[0].Name != "low" || rs.VModels[0].Expr != "a" {
+					t.Errorf("第一个 v-model = %+v，期望 low=a", rs.VModels[0])
+				}
+				if rs.VModels[1].Name != "high" || rs.VModels[1].Expr != "b" {
+					t.Errorf("第二个 v-model = %+v，期望 high=b", rs.VModels[1])
+				}
+			},
+		},
+		{
+			name: "命名空间标签",
+			input: `<template name="x">
+  <onevra:badge text="新" />
+</template>`,
+			check: func(t *testing.T, tpls []*Template, scs []*Shortcut) {
+				badge := findNode(tpls[0].Root, "onevra:badge")
+				if badge == nil {
+					t.Fatal("未找到 onevra:badge")
+				}
+				if !badge.SelfClosing {
+					t.Error("onevra:badge 应该是自闭合")
 				}
 			},
 		},
@@ -276,7 +312,7 @@ func TestParseBasicTemplate(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tpls, scs, errs := Parse("test.mgv", []byte(tc.input))
+			tpls, _, scs, errs := Parse("test.mgv", []byte(tc.input))
 			if tc.wantErr {
 				if len(errs) == 0 {
 					t.Fatal("期望错误但没有")
@@ -312,7 +348,7 @@ func TestParseShortcuts(t *testing.T) {
   <shortcut key="Escape" :when="selActive" @press="clearSelection" />
 </shortcuts>`
 
-	tpls, scs, errs := Parse("test.mgv", []byte(input))
+	tpls, _, scs, errs := Parse("test.mgv", []byte(input))
 	if len(errs) > 0 {
 		t.Fatalf("不期望错误: %v", errs)
 	}
@@ -335,7 +371,7 @@ func TestParseKeepsCase(t *testing.T) {
   <text fontSize="11" singleLine>hello</text>
 </template>`
 
-	tpls, _, errs := Parse("test.mgv", []byte(input))
+	tpls, _, _, errs := Parse("test.mgv", []byte(input))
 	if len(errs) > 0 {
 		t.Fatalf("不期望错误: %v", errs)
 	}
@@ -367,4 +403,234 @@ func findNode(n *Node, tag string) *Node {
 		}
 	}
 	return nil
+}
+
+// findSlot 在节点树中查找 <slot /> 标签。
+func findSlot(n *Node) *Node {
+	if n == nil {
+		return nil
+	}
+	if n.IsSlot {
+		return n
+	}
+	for _, c := range n.Children {
+		if found := findSlot(c); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func TestParseComponent(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		wantErr bool
+		errMsg  string
+		check   func(t *testing.T, comps []*Component)
+	}{
+		{
+			name: "合法声明",
+			input: `<component name="item" props="title:string, done:bool=false" emits="toggle">
+  <text>{{ title }}</text>
+</component>`,
+			check: func(t *testing.T, comps []*Component) {
+				if len(comps) != 1 {
+					t.Fatalf("期望 1 个组件，得到 %d", len(comps))
+				}
+				c := comps[0]
+				if c.Name != "item" {
+					t.Errorf("Name = %q，期望 item", c.Name)
+				}
+				if len(c.Props) != 2 {
+					t.Fatalf("期望 2 个 props，得到 %d", len(c.Props))
+				}
+				if c.Props[0].Name != "title" || c.Props[0].Type != "string" || !c.Props[0].Required {
+					t.Errorf("props[0] 不正确: %+v", c.Props[0])
+				}
+				if c.Props[1].Name != "done" || c.Props[1].Type != "bool" || c.Props[1].Default != "false" || c.Props[1].Required {
+					t.Errorf("props[1] 不正确: %+v", c.Props[1])
+				}
+				if len(c.Emits) != 1 || c.Emits[0] != "toggle" {
+					t.Errorf("Emits = %v，期望 [toggle]", c.Emits)
+				}
+			},
+		},
+		{
+			name: "带 logic 属性",
+			input: `<component name="counter" logic>
+  <text>{{ count }}</text>
+</component>`,
+			check: func(t *testing.T, comps []*Component) {
+				if !comps[0].Logic {
+					t.Error("期望 Logic = true")
+				}
+			},
+		},
+		{
+			name: "含 slot",
+			input: `<component name="wrapper">
+  <column>
+    <slot />
+  </column>
+</component>`,
+			check: func(t *testing.T, comps []*Component) {
+				slot := findSlot(comps[0].Root)
+				if slot == nil {
+					t.Fatal("未找到 <slot />")
+				}
+				if !slot.IsSlot {
+					t.Error("IsSlot 应为 true")
+				}
+			},
+		},
+		{
+			name:    "缺少 name",
+			input:   `<component props="x:string"><text /></component>`,
+			wantErr: true,
+			errMsg:  "name",
+		},
+		{
+			name:    "name 格式错误",
+			input:   `<component name="Item"><text /></component>`,
+			wantErr: true,
+			errMsg:  "格式错误",
+		},
+		{
+			name:    "props 类型错误",
+			input:   `<component name="x" props="y:invalid"><text /></component>`,
+			wantErr: true,
+			errMsg:  "类型",
+		},
+		{
+			name:    "props 超过 16 个",
+			input:   `<component name="x" props="a:string,b:string,c:string,d:string,e:string,f:string,g:string,h:string,i:string,j:string,k:string,l:string,m:string,n:string,o:string,p:string,q:string"><text /></component>`,
+			wantErr: true,
+			errMsg:  "超过上限",
+		},
+		{
+			name:    "emits 超过 8 个",
+			input:   `<component name="x" emits="a,b,c,d,e,f,g,h,i"><text /></component>`,
+			wantErr: true,
+			errMsg:  "超过上限",
+		},
+		{
+			name:    "prop 名字重复",
+			input:   `<component name="x" props="a:string, a:int"><text /></component>`,
+			wantErr: true,
+			errMsg:  "重复",
+		},
+		{
+			name:    "prop 名字格式错误",
+			input:   `<component name="x" props="Invalid:string"><text /></component>`,
+			wantErr: true,
+			errMsg:  "格式错误",
+		},
+		{
+			name:  "自闭合",
+			input: `<component name="empty" />`,
+			check: func(t *testing.T, comps []*Component) {
+				if len(comps) != 1 {
+					t.Fatalf("期望 1 个组件，得到 %d", len(comps))
+				}
+				if comps[0].Name != "empty" {
+					t.Errorf("Name = %q，期望 empty", comps[0].Name)
+				}
+			},
+		},
+		{
+			name:  "多个组件",
+			input: `<component name="a"><text /></component><component name="b"><text /></component>`,
+			check: func(t *testing.T, comps []*Component) {
+				if len(comps) != 2 {
+					t.Fatalf("期望 2 个组件，得到 %d", len(comps))
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, comps, _, errs := Parse("test.mgv", []byte(tc.input))
+			if tc.wantErr {
+				if len(errs) == 0 {
+					t.Fatal("期望错误但没有")
+				}
+				if tc.errMsg != "" {
+					found := false
+					for _, e := range errs {
+						if strings.Contains(e.Error(), tc.errMsg) {
+							found = true
+							break
+						}
+					}
+					if !found {
+						t.Errorf("错误信息不含 %q: %v", tc.errMsg, errs)
+					}
+				}
+				return
+			}
+			if len(errs) > 0 {
+				t.Fatalf("不期望错误: %v", errs)
+			}
+			if tc.check != nil {
+				tc.check(t, comps)
+			}
+		})
+	}
+}
+
+func TestParseSlot(t *testing.T) {
+	input := `<component name="wrapper">
+  <column>
+    <slot />
+  </column>
+</component>`
+
+	_, comps, _, errs := Parse("test.mgv", []byte(input))
+	if len(errs) > 0 {
+		t.Fatalf("不期望错误: %v", errs)
+	}
+	if len(comps) != 1 {
+		t.Fatalf("期望 1 个组件，得到 %d", len(comps))
+	}
+
+	slot := findSlot(comps[0].Root)
+	if slot == nil {
+		t.Fatal("未找到 <slot />")
+	}
+	if !slot.IsSlot {
+		t.Error("IsSlot 应为 true")
+	}
+	if slot.Tag != "slot" {
+		t.Errorf("Tag = %q，期望 slot", slot.Tag)
+	}
+}
+
+func TestParseComponentWithTemplate(t *testing.T) {
+	// 测试 <component> 与 <template> 共存
+	input := `<template name="main">
+  <my:item title="hello" />
+</template>
+
+<component name="item" props="title:string">
+  <text>{{ title }}</text>
+</component>`
+
+	tpls, comps, _, errs := Parse("test.mgv", []byte(input))
+	if len(errs) > 0 {
+		t.Fatalf("不期望错误: %v", errs)
+	}
+	if len(tpls) != 1 {
+		t.Fatalf("期望 1 个模板，得到 %d", len(tpls))
+	}
+	if len(comps) != 1 {
+		t.Fatalf("期望 1 个组件，得到 %d", len(comps))
+	}
+	if tpls[0].Name != "main" {
+		t.Errorf("模板名 = %q，期望 main", tpls[0].Name)
+	}
+	if comps[0].Name != "item" {
+		t.Errorf("组件名 = %q，期望 item", comps[0].Name)
+	}
 }

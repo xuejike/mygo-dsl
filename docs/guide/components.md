@@ -6,6 +6,30 @@
 内置组件全部是对 [mygo](https://github.com/egoist/mygo) `ui` 与 [onevra](https://github.com/oneo-me/onevra) 既有组件的模板映射，本项目不提供新的 UI 组件。需要新组件时请在宿主侧实现并用 `dsl.Register` 注册，见 [自定义组件](/guide/custom-components)。
 :::
 
+## mygo 升级适配
+
+当 mygo UI 库升级新增属性或事件时，DSL 组件映射需要相应更新。代码生成器可以自动完成这一工作：
+
+```bash
+# 在 internal/mygoui 目录执行
+go generate ./...
+```
+
+**工作流程**：
+1. mygo 升级后，运行 `go generate` 触发代码生成器
+2. 生成器扫描 mygo `ui` 包的公开 API（构造函数、链式属性方法、On* 事件方法）
+3. 自动生成/增量补全 `ext.Spec` 声明到 `internal/mygoui/generated_specs.go`
+4. 手写 Spec 优先：生成器仅补全缺失组件/属性，不覆盖手写内容
+
+**反射兜底**：
+- Spec 未声明的属性，若底层 `ui.Element` 支持对应方法，会通过反射自动透传
+- 失败时静默跳过（不报错），保持向后兼容
+- 加载期对未声明属性输出警告（warning），不阻断加载
+
+**CI 对账**：
+- `TestComponentReconciliation` 检测 mygo 中未映射且未排除的构造函数
+- 发现未映射组件时提示运行 `go generate`
+
 ## 通用布局属性
 
 以下属性适用于大多数组件（column / row / scroll / text / button / text-input / list 等）：

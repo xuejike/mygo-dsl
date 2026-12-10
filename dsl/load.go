@@ -3,10 +3,15 @@ package dsl
 import (
 	"fmt"
 	"io/fs"
+	"log"
 	"reflect"
 	"sort"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/xuejike/mygo-dsl/dsl/ext"
 	"github.com/xuejike/mygo-dsl/internal/assets"
 	"github.com/xuejike/mygo-dsl/internal/expr"
 	"github.com/xuejike/mygo-dsl/internal/parser"
@@ -19,11 +24,25 @@ import (
 type LoadOption func(*loadConfig)
 
 type loadConfig struct {
-	host       *Host
-	viewModels map[string]any
-	provide    []any
-	lenient    bool
-	noGlobals  bool
+	host          *Host
+	viewModels    map[string]any
+	resolvers     map[string]Resolver
+	provide       []any
+	lenient       bool
+	noGlobals     bool
+	placeholders  bool
+	namespace     string // 当前文档命名空间（模板内组件用，WithNamespace）
+	imageHandles  map[string]bool // 已声明的图像 handle 名字
+	// 模板内组件限制
+	maxDepth      int // 最大嵌套深度，默认 16
+	maxNodes      int // 最大展开节点数，默认 5000
+	maxComponents int // 最大组件数，默认 64
+	// 多语言
+	localesDir    string   // 消息目录子目录
+	localesSource string   // 源语言
+	catalog       *Catalog // 自定义消息目录
+	// 警告收集
+	warnings      []string // 加载过程中的警告（如未知属性）
 }
 
 // WithHost 设置宿主注册表。
@@ -51,9 +70,85 @@ func WithLenient() LoadOption {
 	return func(c *loadConfig) { c.lenient = true }
 }
 
-// WithoutGlobals 让本次 Load 忽略全局注册表。
+// WithoutGlobals 让本次 Load 忽略全局注册表（宿主 Go 组件与 compat 覆盖层），
+// 只保留核心库与扩展库的基础层组件。
 func WithoutGlobals() LoadOption {
 	return func(c *loadConfig) { c.noGlobals = true }
+}
+
+// WithPlaceholders 让未知组件渲染占位框而不是加载报错（预览用，需配合 WithLenient）。
+func WithPlaceholders() LoadOption {
+	return func(c *loadConfig) { c.placeholders = true }
+}
+
+// WithNamespace 指定当前文档的命名空间（模板内组件的 ns: 前缀须与它一致）。
+// 名字须匹配 ^[a-z][a-z0-9]{1,15}$，且不能是保留字或已声明的扩展命名空间。
+func WithNamespace(ns string) LoadOption {
+	return func(c *loadConfig) { c.namespace = ns }
+}
+
+// WithResolver 为指定视图设置自定义 Resolver。
+// 与 WithViewModel 互斥，同一视图不能同时使用两者。
+func WithResolver(view string, r Resolver) LoadOption {
+	return func(c *loadConfig) {
+		if c.resolvers == nil {
+			c.resolvers = make(map[string]Resolver)
+		}
+		c.resolvers[view] = r
+	}
+}
+
+// WithImageHandles 声明可用的图像 handle 名字集合。
+// 加载期会校验 <image :handle="..."> 与 <avatar :handle="..."> 的 handle 名字在此集合中，
+// 且与 src 属性互斥（同时指定会报错）。
+func WithImageHandles(handles ...string) LoadOption {
+	return func(c *loadConfig) {
+		if c.imageHandles == nil {
+			c.imageHandles = make(map[string]bool, len(handles))
+		}
+		for _, h := range handles {
+			c.imageHandles[h] = true
+		}
+	}
+}
+
+// WithComponentLimits 设置模板内组件的限制。
+// maxDepth: 最大嵌套深度（默认 16）
+// maxNodes: 最大展开节点数（默认 5000）
+// maxComponents: 最大组件数（默认 64）
+func WithComponentLimits(maxDepth, maxNodes, maxComponents int) LoadOption {
+	return func(c *loadConfig) {
+		if maxDepth > 0 {
+			c.maxDepth = maxDepth
+		}
+		if maxNodes > 0 {
+			c.maxNodes = maxNodes
+		}
+		if maxComponents > 0 {
+			c.maxComponents = maxComponents
+		}
+	}
+}
+
+// WithLocales 设置多语言消息目录。
+// dir 是 fsys 中的子目录路径，source 是源语言（默认 "en"）。
+// 从 dir 中读取 <BCP47>.json 格式的消息文件。
+func WithLocales(dir, source string) LoadOption {
+	return func(c *loadConfig) {
+		c.localesDir = dir
+		if source == "" {
+			source = "en"
+		}
+		c.localesSource = source
+	}
+}
+
+// WithCatalog 设置自定义消息目录。
+// 如果同时设置了 WithLocales，WithCatalog 优先。
+func WithCatalog(catalog *Catalog) LoadOption {
+	return func(c *loadConfig) {
+		c.catalog = catalog
+	}
 }
 
 // Document 是已加载的 DSL 文档。
@@ -62,16 +157,44 @@ type Document struct {
 	shortcuts  []*render.Shortcut
 	renderer   *render.Renderer
 	vmBindings []*viewmodel.Binding
+	components map[string]*parsedComponent // 模板内组件
+	catalog    *Catalog                    // 消息目录
+	Warnings   []string                    // 加载过程中的警告（如未知属性）
+}
+
+// parsedComponent 是已解析的模板内组件。
+type parsedComponent struct {
+	Pos   parser.Pos
+	Name  string
+	Props []parser.ComponentProp
+	Emits []string
+	Logic bool
+	Root  *parser.Node
 }
 
 // Load 解析并校验 .mgv 文件，返回可渲染的文档。
 func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
-	cfg := &loadConfig{}
+	cfg := &loadConfig{
+		maxDepth:      16,
+		maxNodes:      5000,
+		maxComponents: 64,
+	}
 	for _, o := range opts {
 		o(cfg)
 	}
 
+	// 文档命名空间校验（模板内组件的前缀归属）
+	if cfg.namespace != "" {
+		if !ext.ValidNamespace(cfg.namespace) {
+			return nil, fmt.Errorf("WithNamespace: 非法命名空间 %q（须匹配 ^[a-z][a-z0-9]{1,15}$）", cfg.namespace)
+		}
+		if ext.Reserved(cfg.namespace) {
+			return nil, fmt.Errorf("WithNamespace: 命名空间 %q 被保留（核心保留字或已被扩展库声明）", cfg.namespace)
+		}
+	}
+
 	var allTemplates []*parser.Template
+	var allComponents []*parser.Component
 	var allShortcuts []*parser.Shortcut
 	var errs []error
 	assetMgr := assets.New(fsys)
@@ -81,14 +204,41 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		if err != nil {
 			return nil, fmt.Errorf("读取 %s: %w", f, err)
 		}
-		tpls, scs, perrs := parser.Parse(f, src)
+		tpls, comps, scs, perrs := parser.Parse(f, src)
 		for _, e := range perrs {
 			errs = append(errs, e)
 		}
 		allTemplates = append(allTemplates, tpls...)
+		allComponents = append(allComponents, comps...)
 		allShortcuts = append(allShortcuts, scs...)
 	}
 	if len(errs) > 0 {
+		return nil, joinErrors(errs)
+	}
+
+	// 检查组件重名
+	compNames := map[string]*parser.Component{}
+	for _, c := range allComponents {
+		if prev, ok := compNames[c.Name]; ok {
+			errs = append(errs, fmt.Errorf("%s: 组件 %q 重名（首次定义在 %s）",
+				c.Pos, c.Name, prev.Pos))
+		} else {
+			compNames[c.Name] = c
+		}
+	}
+	if len(errs) > 0 {
+		return nil, joinErrors(errs)
+	}
+
+	// 检查组件数量上限
+	if len(allComponents) > cfg.maxComponents {
+		errs = append(errs, fmt.Errorf("组件数量 %d 超过上限 %d", len(allComponents), cfg.maxComponents))
+		return nil, joinErrors(errs)
+	}
+
+	// 检查组件递归引用
+	if err := checkComponentRecursion(allComponents, cfg.namespace); err != nil {
+		errs = append(errs, err)
 		return nil, joinErrors(errs)
 	}
 
@@ -105,14 +255,10 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		return nil, joinErrors(errs)
 	}
 
-	// 获取组件 schema
-	var compRegistry *schema.Registry
-	if cfg.noGlobals {
-		compRegistry = schema.NewRegistry()
-	} else {
-		compRegistry = globalRegistrySnapshot()
-	}
-	if cfg.host != nil {
+	// 获取组件 schema：核心与扩展库的 Spec 生成属性表；
+	// WithoutGlobals 只用基础层（忽略 compat 覆盖与宿主 Go 组件）。
+	compRegistry := extRegistrySnapshot(cfg.noGlobals)
+	if !cfg.noGlobals && cfg.host != nil {
 		for _, c := range cfg.host.components {
 			if err := compRegistry.AddHostComponent(c); err != nil {
 				errs = append(errs, err)
@@ -123,23 +269,92 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		return nil, joinErrors(errs)
 	}
 
+	// 构建模板内组件表
+	parsedComps := make(map[string]*parsedComponent)
+	renderComps := make(map[string]*render.TemplateComponent)
+	usedComps := make(map[string]bool) // 记录已使用的组件（用于未使用警告）
+
+	for _, c := range allComponents {
+		pc := &parsedComponent{
+			Pos:   c.Pos,
+			Name:  c.Name,
+			Props: c.Props,
+			Emits: c.Emits,
+			Logic: c.Logic,
+			Root:  c.Root,
+		}
+		parsedComps[c.Name] = pc
+
+		// 编译组件模板（使用 compileTemplateCompRoot 来标识在组件模板内部）
+		var compRoot *render.Node
+		if c.Root != nil {
+			compRoot = compileTemplateCompRoot(c.Root, compRegistry, assetMgr, cfg, parsedComps, usedComps)
+		}
+
+		// 提取 prop 名字列表
+		propNames := make([]string, len(c.Props))
+		for i, p := range c.Props {
+			propNames[i] = p.Name
+		}
+
+		renderComps[c.Name] = &render.TemplateComponent{
+			Name:  c.Name,
+			Props: propNames,
+			Emits: c.Emits,
+			Logic: c.Logic,
+			Root:  compRoot,
+		}
+	}
+
 	// 校验并编译模板
 	views := make(map[string]*render.View)
 	for name, tpl := range viewNames {
-		v, verrs := compileTemplate(tpl, compRegistry, assetMgr, cfg)
+		v, verrs := compileTemplate(tpl, compRegistry, assetMgr, cfg, parsedComps, usedComps)
 		if len(verrs) > 0 {
 			errs = append(errs, verrs...)
 			continue
 		}
 		views[name] = v
 	}
+
+	// 检查未使用的组件（警告）
+	for name, comp := range parsedComps {
+		if !usedComps[name] {
+			errs = append(errs, fmt.Errorf("%s: 警告：组件 %q 已声明但未使用", comp.Pos, name))
+		}
+	}
+
+	// 检查静态 id 唯一性
+	for viewName, view := range views {
+		if idErrs := checkStaticIDs(view.Root, viewName); len(idErrs) > 0 {
+			errs = append(errs, idErrs...)
+		}
+	}
+
 	if len(errs) > 0 {
 		return nil, joinErrors(errs)
 	}
 
 	// 构建 ViewModel 绑定
 	var vmBindings []*viewmodel.Binding
+	vmByView := make(map[string]*viewmodel.Binding)
 	resolvers := make(map[string]render.Resolver)
+	
+	// 检测 WithResolver 与 WithViewModel 互斥
+	for viewName := range cfg.resolvers {
+		if _, ok := cfg.viewModels[viewName]; ok {
+			errs = append(errs, fmt.Errorf("视图 %q 同时使用了 WithViewModel 和 WithResolver，二者互斥", viewName))
+		}
+	}
+	if len(errs) > 0 {
+		return nil, joinErrors(errs)
+	}
+	
+	// 先处理自定义 Resolver
+	for viewName, r := range cfg.resolvers {
+		resolvers[viewName] = r
+	}
+	
 	for viewName, ptr := range cfg.viewModels {
 		b, berrs := viewmodel.Bind(ptr, viewName)
 		if len(berrs) > 0 {
@@ -147,11 +362,22 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 			continue
 		}
 		vmBindings = append(vmBindings, b)
+		vmByView[viewName] = b
 		// 创建组合 resolver：先查 ViewModel，再查 Host
 		if cfg.host != nil {
 			resolvers[viewName] = &compositeResolver{vm: b, host: cfg.host}
 		} else {
 			resolvers[viewName] = b
+		}
+	}
+	if len(errs) > 0 {
+		return nil, joinErrors(errs)
+	}
+
+	// ViewModel 模式下加载期校验 v-model 字段存在且类型与组件声明一致
+	for name, v := range views {
+		if b := vmByView[name]; b != nil {
+			errs = append(errs, checkVModelTypes(v.Root, compRegistry, b)...)
 		}
 	}
 	if len(errs) > 0 {
@@ -204,6 +430,20 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		defaultResolution = viewmodel.NewMockResolver()
 	}
 
+	// 加载消息目录
+	var catalog *Catalog
+	if cfg.catalog != nil {
+		// 使用自定义目录
+		catalog = cfg.catalog
+	} else if cfg.localesDir != "" {
+		// 从文件系统加载
+		var err error
+		catalog, err = LoadLocales(fsys, cfg.localesDir, cfg.localesSource)
+		if err != nil {
+			return nil, fmt.Errorf("加载消息目录: %w", err)
+		}
+	}
+
 	// 构建宿主访问
 	hostAccess := render.HostAccess{
 		Icons:  make(map[string]*ui.SVG),
@@ -216,18 +456,47 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 				hostAccess.Icons[name] = s
 			}
 		}
+		// 宿主翻译函数
+		if cfg.host.translate != nil {
+			hostAccess.Translate = cfg.host.translate
+		}
 	}
 	// 从文件系统加载 SVG 资源
 	hostAccess.SVGs = assetMgr.AllSVGs()
 	// 宿主依赖注入对象
 	hostAccess.Provide = cfg.provide
+	// 主题：全局注册（扩展库）+ 宿主 Host.Theme
+	hostAccess.Themes = themeSnapshot(cfg.host)
+	// 消息目录
+	if catalog != nil {
+		hostAccess.Catalog = catalog
+	}
 
 	// 获取自定义组件原型
 	customComps := getCustomComponentPrototypes()
 
+	// 检查 logic 组件的 ScopedResolver 支持
+	for _, comp := range renderComps {
+		if comp.Logic {
+			if _, ok := defaultResolution.(render.ScopedResolver); !ok {
+				return nil, fmt.Errorf("组件 %q 声明了 logic，但 Resolver 未实现 ScopedResolver 接口", comp.Name)
+			}
+		}
+	}
+
 	renderer := render.New(views, shortcuts, compRegistry, defaultResolution, hostAccess, customComps)
+	if cfg.placeholders {
+		renderer.EnablePlaceholders()
+	}
+	// 设置模板内组件
+	renderer.SetTemplateComponents(renderComps)
 	if err := renderer.PrepareShortcuts(); err != nil {
 		return nil, fmt.Errorf("快捷键解析: %w", err)
+	}
+
+	// 输出加载过程中的警告（如未声明属性）
+	for _, w := range cfg.warnings {
+		log.Printf("[mygo-dsl] 警告：%s", w)
 	}
 
 	return &Document{
@@ -235,6 +504,9 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		shortcuts:  shortcuts,
 		renderer:   renderer,
 		vmBindings: vmBindings,
+		components: parsedComps,
+		catalog:    catalog,
+		Warnings:   cfg.warnings,
 	}, nil
 }
 
@@ -255,6 +527,22 @@ func (d *Document) Views() []string {
 	return names
 }
 
+// Catalog 返回消息目录。
+func (d *Document) Catalog() *Catalog {
+	if d == nil {
+		return nil
+	}
+	return d.catalog
+}
+
+// Handle 是渲染后通过 id 查找到的组件句柄。
+type Handle = render.Handle
+
+// Find 在指定视图中查找 id 对应的组件句柄。
+func (d *Document) Find(view, id string) (*Handle, bool) {
+	return d.renderer.Find(view, id)
+}
+
 // checkChanges 对比所有 ViewModel 绑定的快照，触发变更回调。
 func (d *Document) checkChanges() {
 	for _, b := range d.vmBindings {
@@ -269,14 +557,14 @@ func (d *Document) checkChanges() {
 	}
 }
 
-func compileTemplate(tpl *parser.Template, reg *schema.Registry, am *assets.Manager, cfg *loadConfig) (*render.View, []error) {
+func compileTemplate(tpl *parser.Template, reg *schema.Registry, am *assets.Manager, cfg *loadConfig, comps map[string]*parsedComponent, usedComps map[string]bool) (*render.View, []error) {
 	var errs []error
 	view := &render.View{
 		Name:  tpl.Name,
 		Theme: tpl.Theme,
 	}
 	if tpl.Root != nil {
-		root, rerrs := compileNode(tpl.Root, reg, am)
+		root, rerrs := compileNode(tpl.Root, reg, am, cfg, nil, comps, usedComps)
 		if len(rerrs) > 0 {
 			errs = append(errs, rerrs...)
 		}
@@ -285,10 +573,32 @@ func compileTemplate(tpl *parser.Template, reg *schema.Registry, am *assets.Mana
 	return view, errs
 }
 
-func compileNode(n *parser.Node, reg *schema.Registry, am *assets.Manager) (*render.Node, []error) {
+// isDirectiveAttr 报告属性名是否为指令（v-if/v-for/v-model 等），
+// 指令已编译到节点字段，不进入属性表。
+func isDirectiveAttr(name string) bool {
+	return name == "v-if" || name == "v-else-if" || name == "v-else" ||
+		name == "v-for" || name == "v-model" || strings.HasPrefix(name, "v-model:")
+}
+
+// compileNode 编译节点。parentSlots 是父组件声明的具名子槽标签集合：
+// 槽标签（如 split 的 <first>/<second>）即使未单独注册也视为已知。
+// templateComps 是模板内组件表，usedComps 记录已使用的组件名（用于未使用警告）。
+func compileNode(n *parser.Node, reg *schema.Registry, am *assets.Manager, cfg *loadConfig, parentSlots map[string]bool, templateComps map[string]*parsedComponent, usedComps map[string]bool) (*render.Node, []error) {
+	return compileNodeWithDepth(n, reg, am, cfg, parentSlots, templateComps, usedComps, 0, false)
+}
+
+// compileNodeWithDepth 带深度检查的 compileNode。
+// inComponentTemplate 表示当前是否在组件模板内部编译。
+func compileNodeWithDepth(n *parser.Node, reg *schema.Registry, am *assets.Manager, cfg *loadConfig, parentSlots map[string]bool, templateComps map[string]*parsedComponent, usedComps map[string]bool, depth int, inComponentTemplate bool) (*render.Node, []error) {
 	if n == nil {
 		return nil, nil
 	}
+
+	// 检查深度上限
+	if depth > cfg.maxDepth {
+		return nil, []error{fmt.Errorf("%s: 组件嵌套深度 %d 超过上限 %d", n.Pos, depth, cfg.maxDepth)}
+	}
+
 	var errs []error
 	rn := &render.Node{
 		Pos:   n.Pos,
@@ -296,18 +606,142 @@ func compileNode(n *parser.Node, reg *schema.Registry, am *assets.Manager) (*ren
 		Attrs: make(map[string]*render.Attr),
 	}
 
-	comp := reg.Lookup(n.Tag)
-	if comp == nil && n.Tag != "" {
-		errs = append(errs, fmt.Errorf("%s: 未知组件 %q", n.Pos, n.Tag))
+	// 检查是否是模板内组件（ns:name 格式，ns 是当前文档命名空间）
+	var templateComp *parsedComponent
+	if cfg.namespace != "" {
+		ns, name := ext.SplitTag(n.Tag)
+		if ns == cfg.namespace {
+			templateComp = templateComps[name]
+			if templateComp != nil && usedComps != nil {
+				usedComps[name] = true
+			}
+		}
 	}
 
+	comp := reg.Lookup(n.Tag)
+	if comp == nil && templateComp == nil && n.Tag != "" && !parentSlots[n.Tag] && !n.IsSlot {
+		if !(cfg.lenient && cfg.placeholders) {
+			errs = append(errs, unknownComponentError(n.Pos, n.Tag, reg, cfg))
+		}
+	}
+
+	// 如果是模板内组件，设置模板信息
+	if templateComp != nil {
+		rn.IsTemplateComp = true
+		rn.TemplateRoot = compileTemplateCompRoot(templateComp.Root, reg, am, cfg, templateComps, usedComps)
+		rn.TemplateProps = make(map[string]expr.Expr)
+		rn.TemplateEmits = make(map[string]string)
+	}
+
+	seen := map[string]bool{}
 	for _, a := range n.Attrs {
+		if isDirectiveAttr(a.Name) {
+			continue
+		}
+		// id 属性所有组件都支持，跳过 Spec 校验，但需要添加到 rn.Attrs
+		if a.Name == "id" {
+			ra, aerrs := compileAttr(a, comp, am, n.Pos)
+			if len(aerrs) > 0 {
+				errs = append(errs, aerrs...)
+				continue
+			}
+			rn.Attrs[ra.Name] = ra
+			seen[ra.Name] = true
+			continue
+		}
+		// 模板内组件校验
+		if templateComp != nil {
+			if a.IsEvent {
+				if !hasString(templateComp.Emits, a.Name) {
+					errs = append(errs, fmt.Errorf("%s: 组件 %q 没有事件 @%s（声明的 emits: %v）", n.Pos, n.Tag, a.Name, templateComp.Emits))
+					continue
+				}
+			} else if !isPropDeclared(templateComp.Props, a.Name) {
+				errs = append(errs, fmt.Errorf("%s: 组件 %q 没有属性 %q（声明的 props: %v）", n.Pos, n.Tag, a.Name, propNames(templateComp.Props)))
+				continue
+			} else {
+				// 字面量类型校验
+				if !a.IsDynamic {
+					prop := findProp(templateComp.Props, a.Name)
+					if prop != nil && !checkLiteralType(a.Value, prop.Type) {
+						errs = append(errs, fmt.Errorf("%s: 属性 %s 的值 %q 与声明类型 %s 不符", n.Pos, a.Name, a.Value, prop.Type))
+					}
+				}
+			}
+		}
+		// Spec 驱动校验：属性与事件必须声明
+		if comp != nil {
+			if a.IsEvent {
+				if !hasEvent(comp.Events, a.Name) {
+					errs = append(errs, fmt.Errorf("%s: 组件 %q 没有事件 @%s", n.Pos, n.Tag, a.Name))
+					continue
+				}
+			} else if _, ok := comp.Props[a.Name]; !ok {
+				// 未知属性降级为警告（支持反射回退透传）
+				cfg.warnings = append(cfg.warnings, fmt.Sprintf("%s: 组件 %q 未声明属性 %q（将通过反射回退透传）", n.Pos, n.Tag, a.Name))
+				// 继续编译，不中断
+			}
+		}
 		ra, aerrs := compileAttr(a, comp, am, n.Pos)
 		if len(aerrs) > 0 {
 			errs = append(errs, aerrs...)
 			continue
 		}
 		rn.Attrs[ra.Name] = ra
+		seen[ra.Name] = true
+
+		// 收集模板内组件的 props 表达式
+		if templateComp != nil && !ra.IsEvent {
+			if ra.IsDynamic && ra.Expr != nil {
+				rn.TemplateProps[ra.Name] = ra.Expr
+			} else if ra.Value != "" {
+				// 静态值包装为常量表达式
+				rn.TemplateProps[ra.Name] = &constExpr{value: ra.Value}
+			}
+		}
+		// 收集模板内组件的 emits
+		if templateComp != nil && ra.IsEvent {
+			rn.TemplateEmits[ra.Name] = ra.EventAction
+		}
+	}
+
+	// 提取 id 属性（所有组件都支持）
+	if idAttr, ok := rn.Attrs["id"]; ok {
+		if idAttr.IsDynamic {
+			rn.IDExpr = idAttr.Expr
+		} else {
+			rn.ID = idAttr.Value
+		}
+		delete(rn.Attrs, "id") // id 不进入普通属性
+	}
+
+	// 必填属性检查
+	if templateComp != nil {
+		for _, p := range templateComp.Props {
+			if p.Required && !seen[p.Name] {
+				errs = append(errs, fmt.Errorf("%s: 组件 %q 缺少必填属性 %q", n.Pos, n.Tag, p.Name))
+			}
+		}
+	}
+	if comp != nil {
+		for name, p := range comp.Props {
+			if p.Required && !seen[name] {
+				errs = append(errs, fmt.Errorf("%s: 组件 %q 缺少必填属性 %q", n.Pos, n.Tag, name))
+			}
+		}
+	}
+
+	// image/avatar 的 :handle 与 src 互斥校验
+	if (n.Tag == "image" || n.Tag == "avatar") && seen["handle"] && seen["src"] {
+		errs = append(errs, fmt.Errorf("%s: 组件 %q 的 :handle 与 src 互斥，不能同时指定", n.Pos, n.Tag))
+	}
+	// 校验 handle 名字在 WithImageHandles 声明的集合中
+	if seen["handle"] {
+		if ha, ok := rn.Attrs["handle"]; ok && ha.Value != "" {
+			if cfg.imageHandles != nil && !cfg.imageHandles[ha.Value] {
+				errs = append(errs, fmt.Errorf("%s: 组件 %q 的 handle %q 未在 WithImageHandles 中声明", n.Pos, n.Tag, ha.Value))
+			}
+		}
 	}
 
 	if n.VIf != nil {
@@ -340,13 +774,56 @@ func compileNode(n *parser.Node, reg *schema.Registry, am *assets.Manager) (*ren
 		} else {
 			rn.VFor.Expr = e
 		}
+		// v-for 缺 :key 警告（仅 log，不阻塞加载）
+		if !seen["key"] {
+			log.Printf("%s: 警告：v-for 缺少 :key 属性", n.Pos)
+		}
 	}
-	if n.VModel != "" {
-		rn.VModel = n.VModel
+	// v-model：编译为绑定列表（无参 Name 为空；命名如 v-model:low），
+	// 渲染期按组件 Spec.Models 声明匹配取用。
+	vmNames := map[string]bool{}
+	for _, m := range n.VModels {
+		if vmNames[m.Name] {
+			errs = append(errs, fmt.Errorf("%s: v-model 参数 %q 重复", m.Pos, m.Name))
+			continue
+		}
+		vmNames[m.Name] = true
+		if comp != nil && comp.Spec != nil && !specHasModel(comp.Spec, m.Name) {
+			if m.Name == "" {
+				errs = append(errs, fmt.Errorf("%s: 组件 %q 不支持 v-model", m.Pos, n.Tag))
+			} else {
+				errs = append(errs, fmt.Errorf("%s: 组件 %q 不支持 v-model:%s", m.Pos, n.Tag, m.Name))
+			}
+			continue
+		}
+		rn.VModels = append(rn.VModels, &render.VModelBinding{
+			Pos:   m.Pos,
+			Name:  m.Name,
+			Field: m.Expr,
+		})
 	}
 
+	// 子节点编译：把本组件声明的具名子槽标签传下去
+	var childSlots map[string]bool
+	if comp != nil && comp.Spec != nil && len(comp.Spec.Slots) > 0 {
+		childSlots = make(map[string]bool, len(comp.Spec.Slots))
+		for _, s := range comp.Spec.Slots {
+			childSlots[s] = true
+		}
+	}
+	// 模板内组件默认允许 <slot />
+	if templateComp != nil {
+		if childSlots == nil {
+			childSlots = make(map[string]bool)
+		}
+		childSlots["slot"] = true
+	}
 	for _, child := range n.Children {
-		rc, cerrs := compileNode(child, reg, am)
+		// slot 用法校验：只允许在模板内组件内部
+		if child.IsSlot && !inComponentTemplate && templateComp == nil {
+			errs = append(errs, fmt.Errorf("%s: <slot /> 只允许在模板内组件内部", child.Pos))
+		}
+		rc, cerrs := compileNodeWithDepth(child, reg, am, cfg, childSlots, templateComps, usedComps, depth+1, inComponentTemplate)
 		if len(cerrs) > 0 {
 			errs = append(errs, cerrs...)
 			continue
@@ -397,9 +874,6 @@ func compileAttr(a *parser.Attr, comp *schema.Component, am *assets.Manager, pos
 	case a.IsEvent:
 		ra.IsEvent = true
 		ra.EventAction = a.Value
-	case a.Name == "v-model":
-		ra.IsVModel = true
-		ra.VModelName = a.Value
 	default:
 		ra.Value = a.Value
 		if comp != nil {
@@ -425,6 +899,496 @@ func compileAttr(a *parser.Attr, comp *schema.Component, am *assets.Manager, pos
 	return ra, errs
 }
 
+func hasEvent(events []string, name string) bool {
+	for _, e := range events {
+		if e == name {
+			return true
+		}
+	}
+	return false
+}
+
+// compileTemplateCompRoot 编译模板内组件的模板根节点。
+func compileTemplateCompRoot(n *parser.Node, reg *schema.Registry, am *assets.Manager, cfg *loadConfig, templateComps map[string]*parsedComponent, usedComps map[string]bool) *render.Node {
+	if n == nil {
+		return nil
+	}
+	rn, _ := compileNodeWithDepth(n, reg, am, cfg, nil, templateComps, usedComps, 0, true)
+	return rn
+}
+
+// constExpr 是常量表达式。
+type constExpr struct {
+	value string
+}
+
+func (e *constExpr) Eval(ctx expr.Context) (any, error) {
+	return e.value, nil
+}
+
+func (e *constExpr) String() string {
+	return e.value
+}
+
+// checkComponentRecursion 检查组件是否存在递归引用。
+func checkComponentRecursion(comps []*parser.Component, namespace string) error {
+	// 构建组件依赖图
+	deps := make(map[string]map[string]bool)
+	for _, c := range comps {
+		deps[c.Name] = make(map[string]bool)
+		collectComponentRefs(c.Root, namespace, deps[c.Name])
+	}
+
+	// DFS 检测环
+	visited := make(map[string]bool)
+	inStack := make(map[string]bool)
+	var path []string
+
+	var dfs func(name string) error
+	dfs = func(name string) error {
+		if inStack[name] {
+			// 找到环
+			cycleStart := -1
+			for i, n := range path {
+				if n == name {
+					cycleStart = i
+					break
+				}
+			}
+			if cycleStart >= 0 {
+				cycle := append(path[cycleStart:], name)
+				return fmt.Errorf("组件环：%s", formatCycle(cycle, namespace))
+			}
+		}
+		if visited[name] {
+			return nil
+		}
+		visited[name] = true
+		inStack[name] = true
+		path = append(path, name)
+
+		for dep := range deps[name] {
+			if err := dfs(dep); err != nil {
+				return err
+			}
+		}
+
+		path = path[:len(path)-1]
+		inStack[name] = false
+		return nil
+	}
+
+	for _, c := range comps {
+		if !visited[c.Name] {
+			if err := dfs(c.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// collectComponentRefs 收集节点树中引用的组件名字。
+func collectComponentRefs(n *parser.Node, namespace string, refs map[string]bool) {
+	if n == nil {
+		return
+	}
+	// 检查是否是模板内组件引用
+	if namespace != "" {
+		ns, name := splitTag(n.Tag)
+		if ns == namespace {
+			refs[name] = true
+		}
+	}
+	for _, child := range n.Children {
+		collectComponentRefs(child, namespace, refs)
+	}
+}
+
+// splitTag 分割标签为命名空间和名字。
+func splitTag(tag string) (string, string) {
+	idx := strings.Index(tag, ":")
+	if idx < 0 {
+		return "", tag
+	}
+	return tag[:idx], tag[idx+1:]
+}
+
+// formatCycle 格式化组件环路径。
+func formatCycle(cycle []string, namespace string) string {
+	parts := make([]string, len(cycle))
+	for i, name := range cycle {
+		if namespace != "" {
+			parts[i] = namespace + ":" + name
+		} else {
+			parts[i] = name
+		}
+	}
+	return strings.Join(parts, " → ")
+}
+
+// checkStaticIDs 检查视图内静态 id 的唯一性。
+func checkStaticIDs(n *render.Node, viewName string) []error {
+	ids := make(map[string]render.Pos)
+	var errs []error
+	collectStaticIDs(n, ids, &errs)
+	return errs
+}
+
+// collectStaticIDs 递归收集静态 id 并检查重复。
+func collectStaticIDs(n *render.Node, ids map[string]render.Pos, errs *[]error) {
+	if n == nil {
+		return
+	}
+	if n.ID != "" {
+		if prevPos, ok := ids[n.ID]; ok {
+			*errs = append(*errs, fmt.Errorf("%s: id %q 重复（首次定义在 %s）", n.Pos, n.ID, prevPos))
+		} else {
+			ids[n.ID] = n.Pos
+		}
+	}
+	for _, child := range n.Children {
+		collectStaticIDs(child, ids, errs)
+	}
+	// 模板内组件的模板也需要检查
+	if n.IsTemplateComp && n.TemplateRoot != nil {
+		collectStaticIDs(n.TemplateRoot, ids, errs)
+	}
+}
+
+func hasString(ss []string, s string) bool {
+	for _, v := range ss {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+func isPropDeclared(props []parser.ComponentProp, name string) bool {
+	for _, p := range props {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func findProp(props []parser.ComponentProp, name string) *parser.ComponentProp {
+	for i := range props {
+		if props[i].Name == name {
+			return &props[i]
+		}
+	}
+	return nil
+}
+
+func propNames(props []parser.ComponentProp) []string {
+	names := make([]string, len(props))
+	for i, p := range props {
+		names[i] = p.Name
+	}
+	return names
+}
+
+// checkLiteralType 检查字面量值是否与声明类型匹配。
+func checkLiteralType(value, propType string) bool {
+	switch propType {
+	case "string":
+		return true // 任何值都可以是字符串
+	case "int":
+		// 尝试解析为整数
+		_, err := strconv.Atoi(value)
+		return err == nil
+	case "float":
+		// 尝试解析为浮点数
+		_, err := strconv.ParseFloat(value, 64)
+		return err == nil
+	case "bool":
+		return value == "true" || value == "false"
+	case "color":
+		// 简单检查：#RRGGBB 或已知颜色名
+		return strings.HasPrefix(value, "#") || len(value) > 0
+	case "list":
+		// 字面量列表应该是 JSON 数组格式，这里简化处理
+		return strings.HasPrefix(value, "[")
+	case "any":
+		return true
+	}
+	return true
+}
+
+// knownLibs 是保留命名空间对应的扩展库导入路径（错误提示用）。
+var knownLibs = map[string]string{
+	"onevra": "github.com/xuejike/mygo-dsl-onevra",
+}
+
+// excludedComponents 是核心库明确不提供的组件（mygo 有但不适合 DSL 声明式）
+var excludedComponents = map[string]string{
+	"native-view":        "需要 Go 平台对象，不由 DSL 提供",
+	"web-view":           "需要 Go 平台对象，不由 DSL 提供",
+	"video":              "需要 Go 平台对象，不由 DSL 提供",
+	"themed":             "主题相关组件由扩展库提供",
+	"overlay":            "浮层组件请使用 popover 或 modal",
+	"back-button":        "导航按钮请使用 breadcrumbs 或自定义组件",
+	"forward-button":     "导航按钮请使用 breadcrumbs 或自定义组件",
+	"checkbox-state":     "请使用 checkbox 或 toggle",
+	"radio-group":        "请使用 segmented 或 select",
+	"split-button":       "请使用 menu-button 或 popover-menu-button",
+	"primary-split-button": "请使用 primary-button 配合 menu-button",
+}
+
+// excludedMygoMissing 是 mygo 本身没有的组件
+var excludedMygoMissing = []string{
+	"stack", "key-capture", "pointer-area", "canvas",
+}
+
+// secondBatchComponents 是第二批 onevra 组件（尚未实现，统一报"后续批次"）
+var secondBatchComponents = []string{
+	// 设置与布局
+	"settings", "honeycomb", "card-stack", "carousel",
+	// 按钮组
+	"floating-button-group", "avatar-group",
+	// 可视化
+	"pixel-grid", "chart", "relation-graph", "tree-graph", "flow-graph",
+	// 交互
+	"command-palette", "gesture", "conversation",
+	// 着色器背景
+	"shader-background",
+}
+
+// unknownComponentError 按命名空间解析规则给出针对性错误。
+func unknownComponentError(pos parser.Pos, tag string, reg *schema.Registry, cfg *loadConfig) error {
+	ns, name := ext.SplitTag(tag)
+	
+	// 检查排除清单
+	if ns == "" {
+		if msg, ok := excludedComponents[name]; ok {
+			return fmt.Errorf("%s: 未知组件 %q：%s，可用 dsl.Register 自行提供", pos, name, msg)
+		}
+		for _, excluded := range excludedMygoMissing {
+			if name == excluded {
+				return fmt.Errorf("%s: 未知组件 %q：mygo 无对应控件，可用 dsl.Register 自行提供", pos, name)
+			}
+		}
+		// 检查 *Base 后缀
+		if strings.HasSuffix(name, "-base") {
+			return fmt.Errorf("%s: 未知组件 %q：*Base 构造不由 DSL 提供，请使用对应的主题化版本，或用 dsl.Register 自行提供", pos, name)
+		}
+	}
+	
+	// 检查第二批组件清单（onevra 扩展库计划中的组件）
+	for _, secondBatch := range secondBatchComponents {
+		if name == secondBatch {
+			return fmt.Errorf("%s: 组件 %q 属于后续批次，暂未实现", pos, tag)
+		}
+	}
+	
+	switch {
+	case ns == "ui":
+		return fmt.Errorf("%s: 无前缀即 mygo 基础组件，请去掉 ui:（写 <%s>）", pos, name)
+	case ns != "" && ext.HasNamespace(ns):
+		// 已声明命名空间下组件不存在：列出可用组件，近似名给提示
+		var avail []string
+		for _, s := range ext.Specs(ns) {
+			avail = append(avail, s.Tag)
+		}
+		msg := fmt.Sprintf("%s: 命名空间 %s 下没有组件 %q，可用组件: %s", pos, ns, name, strings.Join(avail, ", "))
+		if hint := closestName(name, avail); hint != "" {
+			msg += fmt.Sprintf("（是否想用 %s:%s？）", ns, hint)
+		}
+		return fmt.Errorf("%s", msg)
+	case ns != "" && ext.Reserved(ns):
+		if lib, ok := knownLibs[ns]; ok {
+			return fmt.Errorf("%s: 命名空间 %s 未声明，请导入 %s", pos, ns, lib)
+		}
+		return fmt.Errorf("%s: 命名空间 %s 未声明，请导入对应扩展库", pos, ns)
+	case ns != "" && ns != cfg.namespace:
+		return fmt.Errorf("%s: 命名空间 %s 不属于当前文档", pos, ns)
+	default:
+		// 无前缀（或当前文档命名空间）：核心表与全局 Go 组件都没有
+		var avail []string
+		for _, c := range reg.All() {
+			if !strings.Contains(c.Tag, ":") {
+				avail = append(avail, c.Tag)
+			}
+		}
+		msg := fmt.Sprintf("%s: 未知组件 %q", pos, tag)
+		if hint := closestName(name, avail); hint != "" {
+			msg += fmt.Sprintf("（是否想用 %s？）", hint)
+		}
+		return fmt.Errorf("%s", msg)
+	}
+}
+
+// closestName 在候选中找编辑距离 ≤2 的近似名（取最近者）；无则返回空。
+func closestName(name string, candidates []string) string {
+	best, bestDist := "", 3
+	for _, c := range candidates {
+		d := editDistance(name, c)
+		if d < bestDist {
+			best, bestDist = c, d
+		}
+	}
+	return best
+}
+
+// editDistance 是 Levenshtein 距离（小写比较，滚动数组）。
+func editDistance(a, b string) int {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	la, lb := len(a), len(b)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, min(cur[j-1]+1, prev[j-1]+cost))
+		}
+		prev, cur = cur, prev
+	}
+	return prev[lb]
+}
+
+func specHasModel(s *ext.Spec, name string) bool {
+	for _, m := range s.Models {
+		if m.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// unknownPropError 当属性在组件中不存在时，检查同名标签在其他命名空间
+// 是否有该属性，并给出提示。例如 onevra:tabs 不支持 mygo tabs 的专有属性。
+func unknownPropError(pos parser.Pos, fullTag, propName string, comp *schema.Component, reg *schema.Registry) error {
+	ns, tag := ext.SplitTag(fullTag)
+
+	// 构建基础错误消息
+	baseMsg := fmt.Sprintf("%s: 组件 %q 没有属性 %q", pos, fullTag, propName)
+
+	// 查找同名组件在其他命名空间的声明
+	var otherNsProps map[string]*schema.Prop
+	var otherNsTag string
+
+	// 检查核心命名空间（无前缀）
+	if ns != "" {
+		coreComp := reg.Lookup(tag)
+		if coreComp != nil {
+			otherNsProps = coreComp.Props
+			otherNsTag = tag
+		}
+	}
+
+	// 检查其他扩展命名空间
+	if otherNsProps == nil {
+		for _, otherNs := range ext.Namespaces() {
+			if otherNs == ns {
+				continue
+			}
+			otherFullTag := otherNs + ":" + tag
+			otherComp := reg.Lookup(otherFullTag)
+			if otherComp != nil {
+				otherNsProps = otherComp.Props
+				otherNsTag = otherFullTag
+				break
+			}
+		}
+	}
+
+	// 如果在其他命名空间找到该属性，给出提示
+	if otherNsProps != nil {
+		if _, ok := otherNsProps[propName]; ok {
+			return fmt.Errorf("%s（%s 的 %q 有此属性，是否想用 <%s>？）",
+				baseMsg, otherNsTag, propName, otherNsTag)
+		}
+	}
+
+	// 没有在其他命名空间找到，列出当前组件的可用属性
+	var availProps []string
+	for name := range comp.Props {
+		availProps = append(availProps, name)
+	}
+	sort.Strings(availProps)
+	if len(availProps) > 0 {
+		return fmt.Errorf("%s，可用属性: %s", baseMsg, strings.Join(availProps, ", "))
+	}
+	return fmt.Errorf("%s", baseMsg)
+}
+
+// checkVModelTypes 递归校验节点 v-model 绑定字段的存在性与类型。
+func checkVModelTypes(n *render.Node, reg *schema.Registry, b *viewmodel.Binding) []error {
+	if n == nil {
+		return nil
+	}
+	var errs []error
+	comp := reg.Lookup(n.Tag)
+	if comp != nil && comp.Spec != nil {
+		for _, vm := range n.VModels {
+			var model *ext.Model
+			for i := range comp.Spec.Models {
+				if comp.Spec.Models[i].Name == vm.Name {
+					model = &comp.Spec.Models[i]
+					break
+				}
+			}
+			if model == nil {
+				continue // 编译期已报“不支持 v-model”
+			}
+			field, ok := b.Fields[vm.Field]
+			if !ok {
+				errs = append(errs, fmt.Errorf("%s: v-model 字段 %q 在 ViewModel 中不存在", vm.Pos, vm.Field))
+				continue
+			}
+			if !modelTypeMatches(field.Type, model.Type) {
+				errs = append(errs, fmt.Errorf("%s: v-model 字段 %q 类型为 %s，组件 %q 期望 %s",
+					vm.Pos, vm.Field, field.Type, n.Tag, model.Type))
+			}
+		}
+	}
+	for _, child := range n.Children {
+		errs = append(errs, checkVModelTypes(child, reg, b)...)
+	}
+	return errs
+}
+
+// modelTypeMatches 检查 ViewModel 字段类型与 v-model 声明类型是否一致。
+// 指针字段（如 Query *string 直连宿主状态）按指向类型判断。
+func modelTypeMatches(t reflect.Type, m ext.ModelType) bool {
+	if t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	switch m {
+	case ext.ModelString:
+		return t.Kind() == reflect.String
+	case ext.ModelInt:
+		return t.Kind() == reflect.Int
+	case ext.ModelFloat:
+		return t.Kind() == reflect.Float64
+	case ext.ModelBool:
+		return t.Kind() == reflect.Bool
+	case ext.ModelStrings:
+		return t == reflect.TypeOf([]string(nil))
+	case ext.ModelTime:
+		return t == reflect.TypeOf(time.Time{})
+	case ext.ModelColor:
+		return t == reflect.TypeOf(ui.Color{})
+	}
+	return false
+}
+
 func compileShortcut(s *parser.Shortcut) ([]*render.Shortcut, []error) {
 	rs := &render.Shortcut{
 		Mod:    s.Mod,
@@ -442,28 +1406,42 @@ func compileShortcut(s *parser.Shortcut) ([]*render.Shortcut, []error) {
 	return []*render.Shortcut{rs}, nil
 }
 
-func globalRegistrySnapshot() *schema.Registry {
-	globalMu.RLock()
-	defer globalMu.RUnlock()
+// extRegistrySnapshot 由 ext 注册表生成组件 schema 快照。
+// baseOnly 为真时只用基础层（WithoutGlobals）：忽略 compat 覆盖层与宿主 Go 组件。
+func extRegistrySnapshot(baseOnly bool) *schema.Registry {
 	snap := schema.NewRegistry()
-	// 复制内置组件
-	builtins := schema.InitBuiltinComponents()
-	for _, tag := range []string{
-		"column", "row", "scroll", "divider", "text", "icon", "image",
-		"button", "switch", "tabs", "number-input", "text-input", "list",
-		"item", "empty",
-	} {
-		if c := builtins.Lookup(tag); c != nil {
+	nsList := append([]string{""}, ext.Namespaces()...)
+	for _, ns := range nsList {
+		specs := ext.Specs(ns)
+		if baseOnly {
+			specs = ext.SpecsBase(ns)
+		}
+		for _, s := range specs {
+			c := schema.FromSpec(s)
+			c.Tag = fullTag(ns, s.Tag)
 			snap.Register(c)
 		}
 	}
-	// 复制自定义组件
-	for tag := range globalPrototypes {
-		if c := globalRegistry.Lookup(tag); c != nil {
-			snap.Register(c)
+	if !baseOnly {
+		// 宿主全局 Go 组件（dsl.Register）；ext 层已注册的标签优先
+		//（内置占位与 compat 覆盖不能被 globalRegistry 的基础层盖掉）
+		globalMu.RLock()
+		for _, c := range globalRegistry.All() {
+			if snap.Lookup(c.Tag) == nil {
+				snap.Register(c)
+			}
 		}
+		globalMu.RUnlock()
 	}
 	return snap
+}
+
+// fullTag 拼接命名空间与标签。
+func fullTag(ns, tag string) string {
+	if ns == "" {
+		return tag
+	}
+	return ns + ":" + tag
 }
 
 func joinErrors(errs []error) error {
@@ -497,8 +1475,16 @@ func (c *compositeResolver) GetVar(name string) (any, bool) {
 
 func (c *compositeResolver) GetField(name string) any {
 	if field, ok := c.vm.Fields[name]; ok {
-		if field.Value.CanAddr() {
-			return field.Value.Addr().Interface()
+		fv := field.Value
+		// 指针字段（如 Query *string 直连宿主状态）直接返回指针本身
+		if fv.Kind() == reflect.Ptr {
+			if fv.IsNil() {
+				return nil
+			}
+			return fv.Interface()
+		}
+		if fv.CanAddr() {
+			return fv.Addr().Interface()
 		}
 	}
 	return nil

@@ -4,16 +4,20 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"unicode"
 
+	"github.com/egoist/mygo/ui"
+	"github.com/xuejike/mygo-dsl/dsl/ext"
+	"github.com/xuejike/mygo-dsl/internal/reflectmeta"
 	"github.com/xuejike/mygo-dsl/internal/schema"
 )
 
 // Host 是宿主注册表，管理不属于 ViewModel 的能力。
 type Host struct {
 	translate    func(key string, args ...any) string
-	themes       map[string]func()
+	themes       map[string]func(*ui.Context)
 	icons        map[string]any // name -> *ui.SVG
 	images       map[string]any // name -> func(i int) *ui.Bitmap
 	components   []*schema.Component
@@ -26,7 +30,7 @@ type Host struct {
 // NewHost 创建宿主注册表。
 func NewHost() *Host {
 	return &Host{
-		themes:        make(map[string]func()),
+		themes:        make(map[string]func(*ui.Context)),
 		icons:         make(map[string]any),
 		images:        make(map[string]any),
 		vars:          make(map[string]any),
@@ -120,8 +124,8 @@ func toInt(v any) (int, bool) {
 	}
 }
 
-// Theme 注册主题应用函数。
-func (h *Host) Theme(name string, fn func()) {
+// Theme 注册主题应用函数（渲染 <template theme="名字"> 时调用）。
+func (h *Host) Theme(name string, fn func(*ui.Context)) {
 	h.themes[name] = fn
 }
 
@@ -176,16 +180,9 @@ var (
 )
 
 func init() {
-	// 注册内置组件
-	builtins := schema.InitBuiltinComponents()
-	for _, tag := range []string{
-		"column", "row", "scroll", "divider", "text", "icon", "image",
-		"button", "switch", "tabs", "number-input", "text-input", "list",
-		"item", "empty",
-	} {
-		if c := builtins.Lookup(tag); c != nil {
-			globalRegistry.Register(c)
-		}
+	// 注册内置组件（占位防重名；渲染用注册表快照由 ext 生成）
+	for _, c := range schema.InitBuiltinComponents().All() {
+		globalRegistry.Register(c)
 	}
 }
 
@@ -228,7 +225,20 @@ func TryRegister(prototype any, opts ...RegisterOption) error {
 		tag = toKebabCase(t.Name())
 	}
 
-	// 分析结构体字段建立 schema
+	// 命名空间限制：全局 Go 组件必须无前缀，且不能占用保留命名空间
+	if ns, _ := ext.SplitTag(tag); ns != "" {
+		if ext.Reserved(ns) {
+			return fmt.Errorf("命名空间 %q 被保留（核心保留字或已被扩展库声明），全局 Go 组件必须无前缀", ns)
+		}
+		return fmt.Errorf("全局 Go 组件必须无前缀，请使用 dsl.As(%q) 或去掉前缀", tag)
+	}
+
+	// 与核心库组件重名检查
+	if core := globalRegistry.Lookup(tag); core != nil {
+		return fmt.Errorf("组件 %q 与 mygo 基础组件重名", tag)
+	}
+
+	// 分析结构体字段建立 schema（使用反射元数据缓存）
 	comp := &schema.Component{
 		Tag:   tag,
 		Props: make(map[string]*schema.Prop),
@@ -239,20 +249,39 @@ func TryRegister(prototype any, opts ...RegisterOption) error {
 		t = t.Elem()
 	}
 	if t.Kind() == reflect.Struct {
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !f.IsExported() {
-				continue
+		// 构建反射元数据缓存（注册期一次性构建，渲染期复用）
+		meta := reflectmeta.Get(t)
+		if meta != nil {
+			// 使用缓存的属性索引构建 schema
+			for propName, propMeta := range meta.Props {
+				comp.Props[propName] = &schema.Prop{
+					Name: propName,
+					Type: goTypeToSchemaType(propMeta.FieldType),
+				}
 			}
-			// 跳过函数字段（事件回调）
-			if f.Type.Kind() == reflect.Func {
-				continue
+			// 使用缓存的事件索引
+			for eventName := range meta.Events {
+				comp.Events = append(comp.Events, eventName)
 			}
-			propName := lowerFirstChar(f.Name)
-			propType := goTypeToSchemaType(f.Type)
-			comp.Props[propName] = &schema.Prop{
-				Name: propName,
-				Type: propType,
+		} else {
+			// 回退：手动扫描（不应到达，除非类型非法）
+			for i := 0; i < t.NumField(); i++ {
+				f := t.Field(i)
+				if !f.IsExported() {
+					continue
+				}
+				if f.Type.Kind() == reflect.Func {
+					if strings.HasPrefix(f.Name, "On") && f.Type.NumIn() == 0 && f.Type.NumOut() == 0 {
+						comp.Events = append(comp.Events, toKebabCase(f.Name[2:]))
+					}
+					continue
+				}
+				propName := toKebabCase(f.Name)
+				propType := goTypeToSchemaType(f.Type)
+				comp.Props[propName] = &schema.Prop{
+					Name: propName,
+					Type: propType,
+				}
 			}
 		}
 	}
@@ -286,16 +315,6 @@ func toKebabCase(s string) string {
 	return string(result)
 }
 
-// lowerFirstChar 将首字母小写。
-func lowerFirstChar(s string) string {
-	if s == "" {
-		return s
-	}
-	runes := []rune(s)
-	runes[0] = unicode.ToLower(runes[0])
-	return string(runes)
-}
-
 // goTypeToSchemaType 将 Go 类型映射为 schema 类型。
 func goTypeToSchemaType(t reflect.Type) schema.PropType {
 	switch t.Kind() {
@@ -318,14 +337,13 @@ func RegisterFunc(name string, fn any) {
 	// 简化：函数式组件不做类型校验
 }
 
-// ListComponents 列出已注册的全部组件（按标签升序）。
+// ListComponents 列出全部已注册组件（核心、扩展库与宿主 Go 组件，按标签升序）。
 func ListComponents() []ComponentInfo {
-	globalMu.RLock()
-	defer globalMu.RUnlock()
-	comps := globalRegistry.All()
+	comps := extRegistrySnapshot(false).All()
 	out := make([]ComponentInfo, 0, len(comps))
 	for _, c := range comps {
-		info := ComponentInfo{Tag: c.Tag, Events: c.Events, IsContainer: c.IsContainer}
+		ns, _ := ext.SplitTag(c.Tag)
+		info := ComponentInfo{Tag: c.Tag, Namespace: ns, Events: c.Events, IsContainer: c.IsContainer}
 		names := make([]string, 0, len(c.Props))
 		for name := range c.Props {
 			names = append(names, name)
@@ -333,6 +351,11 @@ func ListComponents() []ComponentInfo {
 		sort.Strings(names)
 		for _, name := range names {
 			info.Props = append(info.Props, PropInfo{Name: name, Type: c.Props[name].Type.String()})
+		}
+		if c.Spec != nil {
+			for _, m := range c.Spec.Models {
+				info.Models = append(info.Models, ModelInfo{Name: m.Name, Type: m.Type.String()})
+			}
 		}
 		out = append(out, info)
 	}
@@ -342,7 +365,9 @@ func ListComponents() []ComponentInfo {
 // ComponentInfo 描述一个已注册的组件。
 type ComponentInfo struct {
 	Tag         string
+	Namespace   string // 命名空间（核心组件为空）
 	Props       []PropInfo
+	Models      []ModelInfo
 	Events      []string
 	IsContainer bool
 }
@@ -350,5 +375,11 @@ type ComponentInfo struct {
 // PropInfo 描述一个组件属性。
 type PropInfo struct {
 	Name string
+	Type string
+}
+
+// ModelInfo 描述一个 v-model 声明。
+type ModelInfo struct {
+	Name string // 参数名（无参 v-model 为空）
 	Type string
 }

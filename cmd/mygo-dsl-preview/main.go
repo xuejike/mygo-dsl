@@ -48,6 +48,8 @@ func main() {
 			// TODO: pass repeat option
 		case "--components":
 			listComponents = true
+		case "--gallery":
+			opts = append(opts, preview.WithGallery())
 		default:
 			files = append(files, args[i])
 		}

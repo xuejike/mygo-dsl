@@ -27,6 +27,24 @@ type Template struct {
 	Root  *Node
 }
 
+// Component 表示一个 <component name props emits> 模板内组件声明。
+type Component struct {
+	Pos    Pos
+	Name   string            // 短名（不含命名空间前缀）
+	Props  []ComponentProp   // 属性声明
+	Emits  []string          // 事件声明
+	Logic  bool              // 是否声明 logic（有状态组件）
+	Root   *Node             // 组件模板内容
+}
+
+// ComponentProp 表示组件的属性声明。
+type ComponentProp struct {
+	Name     string // 属性名
+	Type     string // 类型：string int float bool color list any
+	Default  string // 默认值（空表示必填）
+	Required bool   // 是否必填（无默认值即必填）
+}
+
 // Shortcut 表示一个 <shortcut> 声明。
 type Shortcut struct {
 	Pos      Pos
@@ -49,8 +67,17 @@ type Node struct {
 	VElseIf        *Directive
 	VElse          bool
 	VFor           *ForDirective
-	VModel         string
+	VModels        []*VModel
 	SelfClosing    bool
+	IsSlot         bool // <slot /> 标签
+}
+
+// VModel 表示一个 v-model 指令。Name 为空表示无参 v-model，
+// 非空（如 "low"）表示 v-model:low。
+type VModel struct {
+	Pos  Pos
+	Name string
+	Expr string
 }
 
 // Attr 表示一个属性。
@@ -85,8 +112,8 @@ type Interpolation struct {
 	Raw  string // 原始表达式文本（包含空格）
 }
 
-// Parse 解析 .mgv 文件内容，返回模板列表、快捷键列表和错误列表。
-func Parse(filename string, src []byte) ([]*Template, []*Shortcut, []error) {
+// Parse 解析 .mgv 文件内容，返回模板列表、组件列表、快捷键列表和错误列表。
+func Parse(filename string, src []byte) ([]*Template, []*Component, []*Shortcut, []error) {
 	p := &parser{
 		file: filename,
 		src:  src,
@@ -105,8 +132,9 @@ type parser struct {
 	col  int
 }
 
-func (p *parser) parse() ([]*Template, []*Shortcut, []error) {
+func (p *parser) parse() ([]*Template, []*Component, []*Shortcut, []error) {
 	var templates []*Template
+	var components []*Component
 	var shortcuts []*Shortcut
 	var errs []error
 
@@ -122,9 +150,9 @@ func (p *parser) parse() ([]*Template, []*Shortcut, []error) {
 			continue
 		}
 
-		// 期望 <template> 或 <shortcuts>
+		// 期望 <template>、<component> 或 <shortcuts>
 		if !p.lookAhead("<") {
-			errs = append(errs, p.errf("期望 <template> 或 <shortcuts>，得到 %q", p.peekChar()))
+			errs = append(errs, p.errf("期望 <template>、<component> 或 <shortcuts>，得到 %q", p.peekChar()))
 			p.advance()
 			continue
 		}
@@ -139,6 +167,14 @@ func (p *parser) parse() ([]*Template, []*Shortcut, []error) {
 				continue
 			}
 			templates = append(templates, tpl)
+		case "component":
+			comp, err := p.parseComponent()
+			if err != nil {
+				errs = append(errs, err)
+				p.skipToNextTag()
+				continue
+			}
+			components = append(components, comp)
 		case "shortcuts":
 			scs, err := p.parseShortcuts()
 			if err != nil {
@@ -151,12 +187,12 @@ func (p *parser) parse() ([]*Template, []*Shortcut, []error) {
 			errs = append(errs, p.errf("不支持 <script> 块"))
 			p.skipToNextTag()
 		default:
-			errs = append(errs, p.errf("顶层只允许 <template> 和 <shortcuts>，得到 <%s>", tag))
+			errs = append(errs, p.errf("顶层只允许 <template>、<component> 和 <shortcuts>，得到 <%s>", tag))
 			p.skipToNextTag()
 		}
 	}
 
-	return templates, shortcuts, errs
+	return templates, components, shortcuts, errs
 }
 
 func (p *parser) parseTemplate() (*Template, error) {
@@ -198,6 +234,208 @@ func (p *parser) parseTemplate() (*Template, error) {
 	}
 
 	return &Template{Pos: pos, Name: name, Theme: theme, Root: root}, nil
+}
+
+// parseComponent 解析 <component name props emits logic> 声明。
+func (p *parser) parseComponent() (*Component, error) {
+	pos := p.currentPos()
+	p.consumeTag()
+	attrs := p.parseAttrs()
+
+	comp := &Component{Pos: pos}
+
+	// 解析属性
+	for _, a := range attrs {
+		switch a.Name {
+		case "name":
+			comp.Name = a.Value
+		case "props":
+			props, err := parseComponentProps(a.Value, a.Pos)
+			if err != nil {
+				return nil, err
+			}
+			comp.Props = props
+		case "emits":
+			comp.Emits = parseEmits(a.Value)
+		case "logic":
+			comp.Logic = true
+		}
+	}
+
+	// 校验 name
+	if comp.Name == "" {
+		return nil, p.errAt(pos, "<component> 缺少 name 属性")
+	}
+	if !isValidComponentName(comp.Name) {
+		return nil, p.errAt(pos, "<component> name %q 格式错误，须匹配 ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ 且 ≤32 字符", comp.Name)
+	}
+
+	// 校验 props 数量
+	if len(comp.Props) > 16 {
+		return nil, p.errAt(pos, "<component> props 数量 %d 超过上限 16", len(comp.Props))
+	}
+
+	// 校验 props 名字重复
+	propNames := make(map[string]bool)
+	for _, prop := range comp.Props {
+		if propNames[prop.Name] {
+			return nil, p.errAt(pos, "<component> prop %q 重复声明", prop.Name)
+		}
+		propNames[prop.Name] = true
+	}
+
+	// 校验 emits 数量
+	if len(comp.Emits) > 8 {
+		return nil, p.errAt(pos, "<component> emits 数量 %d 超过上限 8", len(comp.Emits))
+	}
+
+	// 自闭合？
+	if p.lookAhead("/>") {
+		p.advanceN(2)
+		return comp, nil
+	}
+
+	// 消费 >
+	if !p.lookAhead(">") {
+		return nil, p.errf("期望 > 或 />")
+	}
+	p.advance()
+
+	// 解析子节点（parseChildren 会消费 </component>）
+	root, err := p.parseChildren("component")
+	if err != nil {
+		return nil, err
+	}
+
+	comp.Root = root
+	return comp, nil
+}
+
+// parseComponentProps 解析 props 属性值，格式为 "name:type[=default],..."
+func parseComponentProps(value string, pos Pos) ([]ComponentProp, error) {
+	if value == "" {
+		return nil, nil
+	}
+
+	var props []ComponentProp
+	parts := strings.Split(value, ",")
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+
+		// 解析 name:type[=default]
+		colonIdx := strings.Index(part, ":")
+		if colonIdx == -1 {
+			return nil, fmt.Errorf("%s: props 格式错误，期望 'name:type'，得到 %q", pos, part)
+		}
+
+		name := strings.TrimSpace(part[:colonIdx])
+		rest := part[colonIdx+1:]
+
+		// 校验 prop 名字
+		if name == "" {
+			return nil, fmt.Errorf("%s: prop 名字不能为空", pos)
+		}
+		if !isValidPropName(name) {
+			return nil, fmt.Errorf("%s: prop 名字 %q 格式错误，须匹配 ^[a-z][a-z0-9_]*$", pos, name)
+		}
+
+		// 检查默认值
+		var propType, defaultVal string
+		eqIdx := strings.Index(rest, "=")
+		if eqIdx == -1 {
+			propType = strings.TrimSpace(rest)
+		} else {
+			propType = strings.TrimSpace(rest[:eqIdx])
+			defaultVal = strings.TrimSpace(rest[eqIdx+1:])
+		}
+
+		// 校验类型
+		if !isValidPropType(propType) {
+			return nil, fmt.Errorf("%s: props 类型 %q 无效，允许 string int float bool color list any", pos, propType)
+		}
+
+		props = append(props, ComponentProp{
+			Name:     name,
+			Type:     propType,
+			Default:  defaultVal,
+			Required: defaultVal == "",
+		})
+	}
+
+	return props, nil
+}
+
+// isValidPropName 检查 prop 名字是否合法。
+func isValidPropName(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	// 匹配 ^[a-z][a-z0-9_]*$
+	for i, r := range name {
+		if i == 0 {
+			if r < 'a' || r > 'z' {
+				return false
+			}
+		} else if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseEmits 解析 emits 属性值，格式为 "event1,event2,..."
+func parseEmits(value string) []string {
+	if value == "" {
+		return nil
+	}
+	var emits []string
+	parts := strings.Split(value, ",")
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			emits = append(emits, part)
+		}
+	}
+	return emits
+}
+
+// isValidComponentName 检查组件名是否合法。
+func isValidComponentName(name string) bool {
+	if len(name) == 0 || len(name) > 32 {
+		return false
+	}
+	// 匹配 ^[a-z][a-z0-9]*(-[a-z0-9]+)*$
+	for i, r := range name {
+		if i == 0 {
+			if r < 'a' || r > 'z' {
+				return false
+			}
+		} else if r == '-' {
+			// 连字符后必须跟小写字母或数字
+			if i+1 >= len(name) {
+				return false
+			}
+			next := name[i+1]
+			if (next < 'a' || next > 'z') && (next < '0' || next > '9') {
+				return false
+			}
+		} else if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidPropType 检查属性类型是否合法。
+func isValidPropType(t string) bool {
+	switch t {
+	case "string", "int", "float", "bool", "color", "list", "any":
+		return true
+	}
+	return false
 }
 
 func (p *parser) parseShortcuts() ([]*Shortcut, error) {
@@ -353,6 +591,11 @@ func (p *parser) parseNode() (*Node, error) {
 		Tag: tag,
 	}
 
+	// 识别 <slot /> 标签
+	if tag == "slot" {
+		node.IsSlot = true
+	}
+
 	attrs := p.parseAttrs()
 	node.Attrs = attrs
 
@@ -372,7 +615,19 @@ func (p *parser) parseNode() (*Node, error) {
 			}
 			node.VFor = fd
 		case a.Name == "v-model":
-			node.VModel = a.Value
+			if a.Value == "" {
+				return nil, p.errAt(a.Pos, "v-model 缺少绑定变量")
+			}
+			node.VModels = append(node.VModels, &VModel{Pos: a.Pos, Expr: a.Value})
+		case strings.HasPrefix(a.Name, "v-model:"):
+			name := a.Name[len("v-model:"):]
+			if name == "" {
+				return nil, p.errAt(a.Pos, "v-model: 缺少参数名")
+			}
+			if a.Value == "" {
+				return nil, p.errAt(a.Pos, "v-model:%s 缺少绑定变量", name)
+			}
+			node.VModels = append(node.VModels, &VModel{Pos: a.Pos, Name: name, Expr: a.Value})
 		}
 	}
 

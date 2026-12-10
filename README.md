@@ -175,10 +175,13 @@ mygo-dsl/
 
 ```bash
 go test ./...        # 运行测试
+go generate ./...    # mygo 升级后重新生成组件适配代码
 pnpm install         # 安装文档站依赖（pnpm 10+）
 pnpm docs:dev        # 文档站开发
 pnpm docs:build      # 文档站构建
 ```
+
+**mygo 升级适配**：当 mygo UI 库升级时，运行 `go generate ./...` 触发代码生成器，自动扫描 mygo `ui` 包 API 并补全 DSL 组件映射。生成代码与手写 Spec 共存，手写优先。详见 [内置组件 - mygo 升级适配](docs/guide/components.md#mygo-升级适配)。
 
 ## 许可证
 

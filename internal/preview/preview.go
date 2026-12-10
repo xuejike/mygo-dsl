@@ -28,6 +28,7 @@ type config struct {
 	view    string
 	repeat  int
 	provide []any
+	gallery bool // 画廊模式
 }
 
 // WithDir 设置模板目录。
@@ -55,6 +56,11 @@ func WithProvide(objs ...any) Option {
 	return func(c *config) { c.provide = append(c.provide, objs...) }
 }
 
+// WithGallery 启用画廊模式。
+func WithGallery() Option {
+	return func(c *config) { c.gallery = true }
+}
+
 // previewState 保存预览的运行时状态。
 type previewState struct {
 	mu          sync.RWMutex
@@ -67,6 +73,7 @@ type previewState struct {
 	showBorders bool
 	dir         string
 	cfg         *config
+	emitLog     []string // 画廊模式下的 emit 记录
 }
 
 // Run 启动预览窗口。
@@ -149,7 +156,8 @@ func (s *previewState) load() {
 
 	fsys := os.DirFS(dir)
 	var loadOpts []dsl.LoadOption
-	loadOpts = append(loadOpts, dsl.WithLenient())
+	// 宽松 + 占位：未知组件（如未导入扩展库的 onevra: 标签）画占位框而不是加载失败
+	loadOpts = append(loadOpts, dsl.WithLenient(), dsl.WithPlaceholders())
 	for _, p := range cfg.provide {
 		loadOpts = append(loadOpts, dsl.WithProvide(p))
 	}
@@ -202,6 +210,12 @@ func (s *previewState) render(c *ui.Context) {
 		})
 	}
 
+	// 画廊模式
+	if s.cfg.gallery && s.doc != nil {
+		s.renderGallery(c)
+		return
+	}
+
 	// 渲染文档
 	if s.doc != nil {
 		s.doc.Render(c, s.view)
@@ -215,6 +229,30 @@ func (s *previewState) render(c *ui.Context) {
 			}
 		})
 	}
+}
+
+// renderGallery 画廊模式渲染：为每个模板内组件渲染一块区域。
+func (s *previewState) renderGallery(c *ui.Context) {
+	// TODO: 实现画廊模式渲染
+	// 1. 获取所有模板内组件
+	// 2. 为每个组件渲染一块区域
+	// 3. 使用 mock 文件中的示例 props
+	// 4. emit 只记录到状态区
+
+	ui.Column(c).Padding(16).Gap(16).Children(func() {
+		ui.Text(c, "组件画廊").FontSize(18).TextColor(ui.RGB(60, 60, 60))
+		ui.Text(c, "（画廊模式尚未完全实现）").FontSize(12).TextColor(ui.RGB(128, 128, 128))
+
+		// 显示 emit 记录
+		if len(s.emitLog) > 0 {
+			ui.Column(c).Padding(8).Background(ui.RGB(240, 240, 240)).Children(func() {
+				ui.Text(c, "Emit 记录:").FontSize(12)
+				for i := len(s.emitLog) - 1; i >= 0 && i > len(s.emitLog)-10; i-- {
+					ui.Text(c, s.emitLog[i]).FontSize(10).TextColor(ui.RGB(100, 100, 100))
+				}
+			})
+		}
+	})
 }
 
 func watchDir(watcher *fsnotify.Watcher, dir string, state *previewState) {

@@ -18,7 +18,7 @@ func TestRenderColumn(t *testing.T) {
   </column>
 </template>`
 
-	tpls, _, errs := parser.Parse("test.mgv", []byte(input))
+	tpls, _, _, errs := parser.Parse("test.mgv", []byte(input))
 	if len(errs) > 0 {
 		t.Fatalf("解析错误: %v", errs)
 	}
@@ -51,7 +51,7 @@ func TestRenderVIf(t *testing.T) {
   </column>
 </template>`
 
-	tpls, _, errs := parser.Parse("test.mgv", []byte(input))
+	tpls, _, _, errs := parser.Parse("test.mgv", []byte(input))
 	if len(errs) > 0 {
 		t.Fatalf("解析错误: %v", errs)
 	}
@@ -84,7 +84,7 @@ func TestRenderVFor(t *testing.T) {
   </column>
 </template>`
 
-	tpls, _, errs := parser.Parse("test.mgv", []byte(input))
+	tpls, _, _, errs := parser.Parse("test.mgv", []byte(input))
 	if len(errs) > 0 {
 		t.Fatalf("解析错误: %v", errs)
 	}

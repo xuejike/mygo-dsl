@@ -5,7 +5,6 @@ go 1.27.4
 require (
 	github.com/egoist/mygo v0.11.1
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/oneo-me/onevra/source v0.2026.19
 )
 
 require (
