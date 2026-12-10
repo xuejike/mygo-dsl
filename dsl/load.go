@@ -669,8 +669,10 @@ func compileNodeWithDepth(n *parser.Node, reg *schema.Registry, am *assets.Manag
 				}
 			}
 		}
-		// Spec 驱动校验：属性与事件必须声明
-		if comp != nil {
+		// Spec 驱动校验：属性与事件必须声明。
+		// 槽子节点（如 settings 的 <item>、floating-button-group 的 <button>）
+		// 是父组件的数据描述符，标签名与注册组件同名时不按该组件的 Spec 校验。
+		if comp != nil && !parentSlots[n.Tag] {
 			if a.IsEvent {
 				if !hasEvent(comp.Events, a.Name) {
 					errs = append(errs, fmt.Errorf("%s: 组件 %q 没有事件 @%s", n.Pos, n.Tag, a.Name))

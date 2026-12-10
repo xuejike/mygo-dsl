@@ -719,14 +719,17 @@ func (r *Renderer) renderSpec(c *ui.Context, n *Node, spec *ext.Spec) {
 
 	en.Text = r.collectText(n)
 
-	// 事件分发：捕获当前作用域（v-for 变量），触发时恢复
+	// 事件分发：捕获当前作用域（v-for 变量），在主线程中求值参数，然后在协程中执行动作
 	captured := r.captureScope()
 	en.Emit = func(event string, args ...any) {
 		a, ok := n.Attrs[event]
 		if !ok || !a.IsEvent {
 			return
 		}
-		r.withScope(captured, func() { r.callActionWithArgs(a.EventAction, args, n.Pos) })
+		// 在主线程中恢复作用域并求值参数
+		r.withScope(captured, func() {
+			r.callActionWithArgs(a.EventAction, args, n.Pos)
+		})
 	}
 
 	// 渲染器服务
@@ -1220,7 +1223,10 @@ func (r *Renderer) renderCustomComponent(c *ui.Context, n *Node, proto any) {
 			action, pos := attr.EventAction, n.Pos
 			captured := r.captureScope()
 			field.Set(reflect.MakeFunc(eventMeta.FuncType, func([]reflect.Value) []reflect.Value {
-				r.withScope(captured, func() { r.callAction(action, pos) })
+				// 在主线程中恢复作用域并求值参数，然后在协程中执行动作
+				r.withScope(captured, func() {
+					r.callAction(action, pos)
+				})
 				return nil
 			}))
 			continue
@@ -1499,26 +1505,42 @@ func (r *Renderer) CallFunc(name string, args []any) (any, error) {
 	return r.resolver.CallFunc(name, args)
 }
 
-func (r *Renderer) callAction(action string, pos parser.Pos) {
-	// 解析动作调用：可能是 "doSomething" 或 "doSomething(arg1, arg2)"
+// prepareActionArgs 在主线程中预先求值动作的参数（需要访问 scope）。
+// 返回动作名称和已求值的参数列表。
+func (r *Renderer) prepareActionArgs(action string, pos parser.Pos) (string, []any, bool) {
 	name, argExprs := parseActionCall(action)
 	var args []any
 	for _, exprStr := range argExprs {
 		e, err := expr.Compile(exprStr)
 		if err != nil {
 			r.logError(pos, err)
-			return
+			return "", nil, false
 		}
 		val, err := r.evalExpr(e)
 		if err != nil {
 			r.logError(pos, err)
-			return
+			return "", nil, false
 		}
 		args = append(args, val)
 	}
+	return name, args, true
+}
+
+// executeAction 在协程中执行已求值的动作（不访问 scope）。
+func (r *Renderer) executeAction(name string, args []any, pos parser.Pos) {
 	if err := r.resolver.CallAction(name, args); err != nil {
 		r.logError(pos, err)
 	}
+}
+
+func (r *Renderer) callAction(action string, pos parser.Pos) {
+	// 在主线程中预先求值参数（需要访问 scope）
+	name, args, ok := r.prepareActionArgs(action, pos)
+	if !ok {
+		return
+	}
+	// 使用协程执行动作，避免阻塞 UI 主线程
+	go r.executeAction(name, args, pos)
 }
 
 // callActionWithArgs 分发自带运行时参数的事件（如 @choose 的按钮索引）。
@@ -1529,9 +1551,8 @@ func (r *Renderer) callActionWithArgs(action string, args []any, pos parser.Pos)
 		r.callAction(action, pos)
 		return
 	}
-	if err := r.resolver.CallAction(name, args); err != nil {
-		r.logError(pos, err)
-	}
+	// 使用协程执行动作，避免阻塞 UI 主线程
+	go r.executeAction(name, args, pos)
 }
 
 func parseActionCall(action string) (string, []string) {
