@@ -1143,20 +1143,6 @@ var excludedMygoMissing = []string{
 	"stack", "key-capture", "pointer-area", "canvas",
 }
 
-// secondBatchComponents 是第二批 onevra 组件（尚未实现，统一报"后续批次"）
-var secondBatchComponents = []string{
-	// 设置与布局
-	"settings", "honeycomb", "card-stack", "carousel",
-	// 按钮组
-	"floating-button-group", "avatar-group",
-	// 可视化
-	"pixel-grid", "chart", "relation-graph", "tree-graph", "flow-graph",
-	// 交互
-	"command-palette", "gesture", "conversation",
-	// 着色器背景
-	"shader-background",
-}
-
 // unknownComponentError 按命名空间解析规则给出针对性错误。
 func unknownComponentError(pos parser.Pos, tag string, reg *schema.Registry, cfg *loadConfig) error {
 	ns, name := ext.SplitTag(tag)
@@ -1174,13 +1160,6 @@ func unknownComponentError(pos parser.Pos, tag string, reg *schema.Registry, cfg
 		// 检查 *Base 后缀
 		if strings.HasSuffix(name, "-base") {
 			return fmt.Errorf("%s: 未知组件 %q：*Base 构造不由 DSL 提供，请使用对应的主题化版本，或用 dsl.Register 自行提供", pos, name)
-		}
-	}
-	
-	// 检查第二批组件清单（onevra 扩展库计划中的组件）
-	for _, secondBatch := range secondBatchComponents {
-		if name == secondBatch {
-			return fmt.Errorf("%s: 组件 %q 属于后续批次，暂未实现", pos, tag)
 		}
 	}
 	

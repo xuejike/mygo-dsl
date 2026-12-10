@@ -20,9 +20,14 @@ type ModelBinding struct {
 // Child 是一个具名子节点（槽实例），供组件读取属性、文本或渲染子树。
 type Child struct {
 	Tag    string         // 子节点标签（如 "first"、"menu-item"）
+	ID     string         // 子节点 id（模板 id="..." 或 :id="..."），未设置时为空
 	Props  map[string]any // 已求值的属性
 	Text   string         // 收集的文本内容（含插值）
 	Render func()         // 渲染该子节点的子树
+
+	// HasChildren 报告该子节点是否含元素子节点（文本不算）。
+	// Render 恒为非 nil，组件用它区分"自定义子树"与"仅属性/文本"两种用法。
+	HasChildren bool
 }
 
 // Node 是传给 Spec.Render 的渲染上下文，由渲染器填充。

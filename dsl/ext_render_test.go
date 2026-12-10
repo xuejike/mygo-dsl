@@ -159,11 +159,11 @@ func TestSpecValidation(t *testing.T) {
 			wantWarning: "未声明属性",
 		},
 		{
-			name: "第二批组件提示",
+			name: "未导入扩展库提示",
 			src: `<template name="v">
   <onevra:carousel />
 </template>`,
-			wantErr: "后续批次",
+			wantErr: "请导入",
 		},
 		{
 			name: "未知事件",

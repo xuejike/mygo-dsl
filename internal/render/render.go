@@ -700,9 +700,11 @@ func (r *Renderer) renderSpec(c *ui.Context, n *Node, spec *ext.Spec) {
 				childSpec = cc.Spec
 			}
 			ch := &ext.Child{
-				Tag:   child.Tag,
-				Props: r.evalProps(child, childSpec),
-				Text:  r.collectText(child),
+				Tag:         child.Tag,
+				ID:          child.ID,
+				Props:       r.evalProps(child, childSpec),
+				Text:        r.collectText(child),
+				HasChildren: len(child.Children) > 0,
 			}
 			chNode := child
 			ch.Render = func() { r.renderChildren(c, chNode.Children) }

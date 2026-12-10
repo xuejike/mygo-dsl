@@ -123,3 +123,55 @@ dsl.Register(&Badge{Size: 12, Color: ui.RGB(128, 128, 128)})
 **自动支持新字段**：
 - 结构体新增导出字段后，重新编译即可在模板中使用对应属性，无需修改 DSL 代码
 - 新增 `On* func()` 字段后，重新编译即可在模板中绑定对应事件
+
+## 子节点与具名子槽
+
+容器组件（如 `split`、`menu-button`）支持具名子槽，子节点通过 `ext.Child` 结构体传递给组件：
+
+```go
+// ext.Child 结构体
+type Child struct {
+    Tag         string         // 子节点标签（如 "first"、"menu-item"）
+    ID          string         // 子节点 id（模板 id="..." 或 :id="..."），未设置时为空
+    Props       map[string]any // 已求值的属性
+    Text        string         // 收集的文本内容（含插值）
+    Render      func()         // 渲染该子节点的子树
+    HasChildren bool           // 是否含元素子节点（文本不算）
+}
+```
+
+**使用示例**：
+
+```vue
+<split>
+  <first id="left-panel">
+    <text>左侧内容</text>
+  </first>
+  <second id="right-panel">
+    <text>右侧内容</text>
+  </second>
+</split>
+```
+
+**组件实现**：
+
+```go
+func splitRender(c *ui.Context, n *ext.Node) {
+    children := n.SlotChildren("first")
+    if len(children) > 0 {
+        first := children[0]
+        // 访问子节点 ID
+        if first.ID != "" {
+            // 使用 ID 进行特殊处理
+        }
+        // 判断是否有元素子节点（区分"自定义子树"与"仅属性/文本"）
+        if first.HasChildren {
+            first.Render() // 渲染子树
+        }
+    }
+}
+```
+
+**字段说明**：
+- `ID`：模板中通过 `id="..."` 或 `:id="..."` 设置的标识符，可用于组件内部特殊处理
+- `HasChildren`：区分"仅包含属性/文本"与"包含元素子节点"两种用法，组件可用此字段决定是否调用 `Render()`
