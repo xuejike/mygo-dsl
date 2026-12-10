@@ -126,12 +126,17 @@ type Spec struct {
 // nsRe 校验命名空间名字。
 var nsRe = regexp.MustCompile(`^[a-z][a-z0-9]{1,15}$`)
 
-// reserved 是模板内组件不可使用的保留命名空间。
+// reserved 是 Go 组件保留命名空间（仅对 dsl.TryRegister 生效）。
+// A8 修复：明确注释保留语义，ClaimNamespace 也检查此表。
 var reserved = map[string]bool{
 	"ui": true, "onevra": true, "ot": true, "mgv": true,
 	"host": true, "official": true, "plugin": true, "app": true,
 }
 
+// A7 修复：全局状态文档说明
+// specs/overrides 是进程级全局变量，Override 在加载期生效，影响所有文档实例。
+// 并行测试共享覆盖层，宿主若运行期 Override 会影响所有文档。
+// 建议：Override 是进程级、加载期使用，避免在运行期动态修改。
 var (
 	mu         sync.RWMutex
 	namespaces = map[string]bool{}            // 已声明的扩展命名空间
@@ -150,13 +155,36 @@ func Reserved(ns string) bool {
 func ValidNamespace(ns string) bool { return nsRe.MatchString(ns) }
 
 // ClaimNamespace 声明一个扩展命名空间。重复声明或非法名字返回错误。
-// "ui" 为核心保留，不可声明。
+// A8 修复：同时检查 reserved 表，保留语义一致。
 func ClaimNamespace(ns string) error {
 	if !ValidNamespace(ns) {
 		return fmt.Errorf("ext: 非法命名空间 %q（须匹配 ^[a-z][a-z0-9]{1,15}$）", ns)
 	}
-	if ns == "ui" {
-		return fmt.Errorf("ext: 命名空间 ui 为核心保留")
+	// A8 修复：检查 reserved 表
+	if reserved[ns] {
+		return fmt.Errorf("ext: 命名空间 %q 为保留字", ns)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if namespaces[ns] {
+		return fmt.Errorf("ext: 命名空间 %q 已被声明", ns)
+	}
+	namespaces[ns] = true
+	if specs[ns] == nil {
+		specs[ns] = map[string]*Spec{}
+	}
+	return nil
+}
+
+// ClaimReserved 声明一个保留命名空间（如 onevra）。
+// 保留命名空间由核心库预定义，扩展库通过此函数激活使用权限。
+// 重复声明或非法名字返回错误。
+func ClaimReserved(ns string) error {
+	if !ValidNamespace(ns) {
+		return fmt.Errorf("ext: 非法命名空间 %q（须匹配 ^[a-z][a-z0-9]{1,15}$）", ns)
+	}
+	if !reserved[ns] {
+		return fmt.Errorf("ext: 命名空间 %q 非保留字，请使用 ClaimNamespace", ns)
 	}
 	mu.Lock()
 	defer mu.Unlock()

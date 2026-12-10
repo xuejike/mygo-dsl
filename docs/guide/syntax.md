@@ -26,6 +26,7 @@
 | --- | --- |
 | `name` | **必填**。视图名，`doc.Render(c, name)` 用它选择视图；跨文件不允许重名 |
 | `theme` | 可选。声明后渲染该视图时自动应用内置主题（当前实现统一应用 onevra 主题） |
+| `auto-height` | 可选。窗口高度自适应内容。配合 `doc.FitWindow(w, view)` 使用，详见[窗口自适应](#窗口自适应) |
 
 出现 `<script>` 或其他顶层标签会直接报错。
 
@@ -130,13 +131,31 @@
 <text-input v-model="query" @submit="search" @change="onQueryInput" />
 ```
 
-- 参数是表达式，在**事件触发时**求值（可使用当时的循环变量）。
+- 参数是表达式，在**加载期**编译，事件触发时在 UI 线程求值（可使用当时的循环变量）。
 - 动作名对应 Go 方法首字母小写形式；参数按方法签名自动做数值类型收窄。
 - 内置特殊动作 `toggle('fieldName')`：翻转布尔字段（需通过 `WithHost` 提供宿主注册表）。
 - 各组件支持的事件见 [内置组件](/guide/components)。
 
-::: tip 事件异步分发
-事件触发时，参数求值在主线程中完成，然后动作在**独立协程**中执行，避免阻塞 UI。动作中可直接执行耗时操作（网络、IO），更新 UI 时需通过 `Window.Update()` 回到主线程。详见 [自定义组件 - 事件异步分发](/guide/custom-components#事件映射规则)。
+::: tip 线程模型与自动刷新
+事件触发时，参数在 **UI 线程**求值（恢复捕获的作用域），然后动作在**独立协程**中执行，避免阻塞 UI。动作完成（无论成功或出错）后自动请求 UI 重绘，宿主无需手动调用 `Window.Invalidate()`。
+
+**参数表达式加载期校验**：动作参数表达式在 `dsl.Load` 阶段编译，非法表达式（如 `@click="remove(i +)"`）会在加载期报错，而非触发时才记录日志。
+
+**状态修改契约**：动作协程中修改 UI 可见状态须经 `Window.Update()` 或 `mygo.RunOnMain()` 回到主线程。DSL 内置动作（如 `toggle`）在配置了 `WithWindow` 时自动通过主线程钩子提交。详见 [自定义组件 - 事件异步分发](/guide/custom-components#事件映射规则)。
+:::
+
+::: tip 接线主线程钩子
+生产环境推荐在加载时传入 `dsl.WithWindow(w)`，一键接入主线程能力：
+
+```go
+doc, err := dsl.Load(fsys, files,
+    dsl.WithHost(host),
+    dsl.WithViewModel("main", &vm),
+    dsl.WithWindow(w),  // 自动接线 RunOnMain 与 Invalidate
+)
+```
+
+测试或自定义宿主可使用函数式选项：`dsl.WithRunOnMain(fn)`、`dsl.WithRefresh(fn)`。
 :::
 
 ## 注释
@@ -156,3 +175,48 @@
 - `v-for` 格式错误、`<shortcut>` 缺 `key` 或 `@press`。
 
 渲染期的求值错误（如变量未定义）只记录日志且同一错误只报一次，不会中断界面。
+
+## 窗口自适应
+
+声明 `auto-height` 后，窗口高度会根据内容自动调整：
+
+```vue
+<template name="dialog" auto-height>
+  <column padding="16" gap="8">
+    <text>提示内容</text>
+    <row gap="8">
+      <button @click="cancel">取消</button>
+      <button variant="primary" @click="confirm">确定</button>
+    </row>
+  </column>
+</template>
+```
+
+```go
+w := mygo.NewWindow(mygo.WindowOptions{
+    Width:  400,
+    Height: 300, // 初始高度，会被内容高度覆盖
+    Content: ui.View(func(c *ui.Context) {
+        doc.Render(c, "dialog")
+        doc.FitWindow(w, "dialog") // 根据内容调整窗口高度
+    }),
+})
+```
+
+### 带动画过渡
+
+使用 `FitWindowAnimated` 实现平滑的高度变化：
+
+```go
+Content: ui.View(func(c *ui.Context) {
+    doc.Render(c, "dialog")
+    doc.FitWindowAnimated(w, "dialog", 200*time.Millisecond) // 200ms 动画
+}),
+```
+
+### 注意事项
+
+- 内容变化（如 `v-if` 切换）时，窗口会自动重新调整高度
+- 窗口处于最大化或全屏状态时，不会调整高度
+- 根节点使用 `fill` 属性会导致测量值等于窗口高度，与 `auto-height` 语义矛盾
+- 首帧渲染后测量值尚未就绪，需要 1-2 帧才能稳定

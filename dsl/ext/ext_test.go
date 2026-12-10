@@ -17,7 +17,7 @@ func TestClaimNamespaceErrors(t *testing.T) {
 	}{
 		{name: "非法名字", ns: "Bad", wantErr: "非法命名空间"},
 		{name: "太短", ns: "a", wantErr: "非法命名空间"},
-		{name: "ui 保留", ns: "ui", wantErr: "核心保留"},
+		{name: "ui 保留", ns: "ui", wantErr: "保留字"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

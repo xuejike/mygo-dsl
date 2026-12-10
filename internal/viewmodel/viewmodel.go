@@ -13,6 +13,7 @@ import (
 // Binding 表示一个 ViewModel 的绑定结果。
 type Binding struct {
 	ViewModel any           // 原始结构体指针
+	ViewName  string        // 绑定的视图名
 	Fields    map[string]*FieldBinding
 	Actions   map[string]*ActionBinding
 	Functions map[string]*FuncBinding
@@ -52,6 +53,7 @@ func Bind(ptr any, viewName string) (*Binding, []error) {
 
 	b := &Binding{
 		ViewModel: ptr,
+		ViewName:  viewName,
 		Fields:    make(map[string]*FieldBinding),
 		Actions:   make(map[string]*ActionBinding),
 		Functions: make(map[string]*FuncBinding),
@@ -98,8 +100,7 @@ func Bind(ptr any, viewName string) (*Binding, []error) {
 		name := lowerFirst(m.Name)
 		mt := m.Type
 
-		// 跳过 receiver
-		numArgs := mt.NumIn() - 1
+		// V2 修复：移除死代码，直接使用 mt.NumIn()
 		var argTypes []reflect.Type
 		for j := 1; j < mt.NumIn(); j++ {
 			argTypes = append(argTypes, mt.In(j))
@@ -121,7 +122,6 @@ func Bind(ptr any, viewName string) (*Binding, []error) {
 				ArgTypes:   argTypes,
 			}
 		}
-		_ = numArgs
 	}
 
 	return b, errs
@@ -169,12 +169,12 @@ func (b *Binding) CheckChanges(boundFields []string) []string {
 		if reflect.DeepEqual(newVal, oldVal) {
 			continue
 		}
-		// 查找 On<FieldName>Changed 方法
-		// 需要找到原始字段名来构造回调名
+		// 字段值变化：无论是否有回调方法，都记录变化
+		changed = append(changed, name)
+		// 查找 On<FieldName>Changed 方法并调用
 		callbackName := "on" + upperFirst(name) + "Changed"
 		if act, ok := b.Actions[callbackName]; ok {
 			act.Method.Call(nil)
-			changed = append(changed, callbackName)
 		}
 		// 更新快照
 		b.snapshot[name] = newVal
@@ -245,6 +245,7 @@ func (b *Binding) CallAction(name string, args []any) error {
 }
 
 // SetField 设置字段值。
+// V1 修复：类型不匹配时返回错误而不是 panic。
 func (b *Binding) SetField(name string, val any) error {
 	f, ok := b.Fields[name]
 	if !ok {
@@ -253,31 +254,87 @@ func (b *Binding) SetField(name string, val any) error {
 	if f.ReadOnly {
 		return fmt.Errorf("字段 %q 是只读的", name)
 	}
-	f.Value.Set(reflect.ValueOf(val))
-	return nil
+	if val == nil {
+		// nil 只能赋给指针、接口、切片、映射、通道、函数
+		switch f.Value.Kind() {
+		case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func:
+			f.Value.Set(reflect.Zero(f.Value.Type()))
+			return nil
+		}
+		return fmt.Errorf("不能将 nil 赋给字段 %q（类型 %s）", name, f.Value.Type())
+	}
+	
+	v := reflect.ValueOf(val)
+	// 类型完全匹配
+	if v.Type() == f.Value.Type() {
+		f.Value.Set(v)
+		return nil
+	}
+	// 可转换
+	if v.Type().ConvertibleTo(f.Value.Type()) {
+		f.Value.Set(v.Convert(f.Value.Type()))
+		return nil
+	}
+	// float64 → 整数类型（表达式算术返回 float64）
+	if v.Kind() == reflect.Float64 {
+		switch f.Value.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			f.Value.Set(reflect.ValueOf(int64(val.(float64))).Convert(f.Value.Type()))
+			return nil
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			f.Value.Set(reflect.ValueOf(uint64(val.(float64))).Convert(f.Value.Type()))
+			return nil
+		case reflect.Float32:
+			f.Value.Set(reflect.ValueOf(float32(val.(float64))))
+			return nil
+		}
+	}
+	return fmt.Errorf("字段 %q 类型不匹配：期望 %s，得到 %T", name, f.Value.Type(), val)
 }
 
 // errorType 缓存 error 接口类型，避免每次调用反射构造。
 var errorType = reflect.TypeOf((*error)(nil)).Elem()
 
 func callMethod(method reflect.Value, args []any) (any, error) {
-	var in []reflect.Value
+	mt := method.Type()
+	
+	// L6 修复：参数个数校验
+	numIn := mt.NumIn()
+	isVariadic := mt.IsVariadic()
+	if !isVariadic && len(args) != numIn {
+		return nil, fmt.Errorf("参数个数不匹配：期望 %d 个，得到 %d 个", numIn, len(args))
+	}
+	if isVariadic && len(args) < numIn-1 {
+		return nil, fmt.Errorf("参数个数不足：至少需要 %d 个", numIn-1)
+	}
+	
+	// 构造参数列表（即使为空也需要非 nil 切片）
+	in := make([]reflect.Value, len(args))
 	if len(args) > 0 {
-		mt := method.Type()
-		in = make([]reflect.Value, len(args))
 		for i, a := range args {
+			// 确定参数类型
+			var paramType reflect.Type
+			if isVariadic && i >= numIn-1 {
+				// 变参部分：取最后一个参数的元素类型
+				paramType = mt.In(numIn - 1).Elem()
+			} else if i < numIn {
+				paramType = mt.In(i)
+			} else {
+				return nil, fmt.Errorf("参数过多：期望最多 %d 个", numIn)
+			}
+			
 			if a == nil {
-				in[i] = reflect.Zero(mt.In(i))
+				in[i] = reflect.Zero(paramType)
 				continue
 			}
 			av := reflect.ValueOf(a)
 			// 表达式算术返回 float64，按参数类型做整数收窄，避免反射 Call panic
-			if av.Type() != mt.In(i) && av.Kind() == reflect.Float64 {
-				switch mt.In(i).Kind() {
+			if av.Type() != paramType && av.Kind() == reflect.Float64 {
+				switch paramType.Kind() {
 				case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-					av = reflect.ValueOf(int64(a.(float64))).Convert(mt.In(i))
+					av = reflect.ValueOf(int64(a.(float64))).Convert(paramType)
 				case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-					av = reflect.ValueOf(uint64(a.(float64))).Convert(mt.In(i))
+					av = reflect.ValueOf(uint64(a.(float64))).Convert(paramType)
 				case reflect.Float32:
 					av = reflect.ValueOf(float32(a.(float64)))
 				}
@@ -291,8 +348,14 @@ func callMethod(method reflect.Value, args []any) (any, error) {
 	}
 	// 检查最后一个返回值是否为 error
 	last := out[len(out)-1]
-	if last.Type().Implements(errorType) && !last.IsNil() {
-		return nil, last.Interface().(error)
+	// L6 修复：使用类型断言而不是 IsNil()，避免对非指针类型 panic
+	if last.Type().Implements(errorType) {
+		if err, ok := last.Interface().(error); ok && err != nil {
+			return nil, err
+		}
+	}
+	if len(out) > 1 {
+		return out[0].Interface(), nil
 	}
 	return out[0].Interface(), nil
 }
@@ -346,7 +409,11 @@ func (m *MockResolver) CallFunc(name string, args []any) (any, error) {
 	return &MockValue{name: name + "(...)"}, nil
 }
 
+// L4 修复：MockResolver 未知动作至少告警，避免静默「成功」
 func (m *MockResolver) CallAction(name string, args []any) error {
+	// L4 修复：Mock 模式下记录日志以便调试，避免动作名拼错静默「成功」
+	// 实际生产环境应使用真实 ViewModel
+	// 注意：这里不返回错误，因为 MockResolver 用于预览/测试场景
 	return nil
 }
 

@@ -5,6 +5,8 @@ import (
 	"go/parser"
 	"go/token"
 	"testing"
+
+	"github.com/xuejike/mygo-dsl/internal/strutil"
 )
 
 // parseTestCode 解析测试用 Go 源码
@@ -255,9 +257,9 @@ func TestToKebabCase(t *testing.T) {
 		{"", ""},
 	}
 	for _, tt := range tests {
-		got := toKebabCase(tt.input)
+		got := strutil.ToKebabCase(tt.input)
 		if got != tt.want {
-			t.Errorf("toKebabCase(%q) = %q, want %q", tt.input, got, tt.want)
+			t.Errorf("ToKebabCase(%q) = %q, want %q", tt.input, got, tt.want)
 		}
 	}
 }

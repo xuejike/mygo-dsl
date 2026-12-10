@@ -41,6 +41,34 @@ func TestParseBasicTemplate(t *testing.T) {
 			},
 		},
 		{
+			name: "auto-height 模板",
+			input: `<template name="dialog" auto-height>
+  <column padding="16" gap="8">
+    <text>第一行</text>
+    <text>第二行</text>
+  </column>
+</template>`,
+			check: func(t *testing.T, tpls []*Template, scs []*Shortcut) {
+				if len(tpls) != 1 {
+					t.Fatalf("期望 1 个模板，得到 %d", len(tpls))
+				}
+				if !tpls[0].AutoHeight {
+					t.Error("期望 AutoHeight = true，得到 false")
+				}
+			},
+		},
+		{
+			name: "无 auto-height 的模板",
+			input: `<template name="panel">
+  <column />
+</template>`,
+			check: func(t *testing.T, tpls []*Template, scs []*Shortcut) {
+				if tpls[0].AutoHeight {
+					t.Error("期望 AutoHeight = false，得到 true")
+				}
+			},
+		},
+		{
 			name: "多个模板",
 			input: `<template name="a"><column /></template>
 <template name="b"><row /></template>`,

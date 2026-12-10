@@ -86,42 +86,16 @@ func locateMygoAPI() (string, error) {
 	return filepath.Join(mod.Dir, "ui", "api_gen.go"), nil
 }
 
-// buildMappedSet 构建已映射的构造函数集合（手写 + 生成）。
+// buildMappedSet 构建已映射的构造函数集合。
+// M6 修复：从实际注册的 specs 构建，而非硬编码愿望清单。
 func buildMappedSet() map[string]bool {
-	mapped := map[string]bool{
-		// 布局
-		"Column": true, "Row": true, "Grid": true, "Box": true,
-		"Scroll": true, "ScrollBoth": true, "ScrollHorizontal": true,
-		"Spacer": true, "Divider": true, "Toolbar": true, "Split": true,
-		// 表单
-		"Form": true, "Field": true, "Fieldset": true,
-		// 文本
-		"Text": true, "Link": true, "EditableText": true, "RichText": true,
-		"Icon": true, "Image": true,
-		// 控件
-		"Button": true, "PrimaryButton": true, "Switch": true, "Tabs": true,
-		"NumberInput": true, "TextInput": true,
-		// 输入
-		"TextArea": true, "SearchField": true, "Autocomplete": true,
-		"TokenField": true, "DecimalInput": true, "DateInput": true,
-		"TimeInput": true, "Calendar": true, "ColorPicker": true, "ColorWell": true,
-		// 选择
-		"Checkbox": true, "CheckboxGroup": true, "Toggle": true, "ToggleGroup": true,
-		"Segmented": true, "Select": true, "Combobox": true,
-		// 数值
-		"Slider": true, "RangeSlider": true, "StepSlider": true, "Stepper": true, "Rating": true,
-		// 指示
-		"Progress": true, "Spinner": true, "Meter": true, "Badge": true, "Avatar": true,
-		// 按钮与菜单
-		"MenuButton": true, "PopoverMenuButton": true,
-		// 浮层
-		"Popover": true, "Modal": true, "AlertDialog": true,
-		// 折叠与导航
-		"Accordion": true, "AccordionItem": true, "Collapsible": true,
-		"Breadcrumbs": true, "Sidebar": true, "SidebarItem": true,
-		"SidebarSection": true, "Tree": true, "TreeItem": true, "FindBar": true,
-		// 数据
-		"Table": true, "GridView": true,
+	mapped := make(map[string]bool)
+
+	// M6 修复：从实际注册的 specs 构建映射集合
+	for _, s := range specs {
+		if s.Constructor != "" {
+			mapped[s.Constructor] = true
+		}
 	}
 
 	// 合并生成的补充属性对应的构造函数
@@ -166,12 +140,14 @@ func buildExcludedSet() map[string]string {
 		"ContextMenuBase":      "Base 构造",
 		"DialogBase":           "Base 构造",
 		"MenuBase":             "Base 构造",
-		"ToastBase":            "Base 构造",
 		"ToastViewportBase":    "Base 构造",
 		"TooltipBase":          "Base 构造",
 		"CheckboxStateBase":    "Base 构造",
 		"TextAreaBufferBase":   "Base 构造",
 		"TextInputBufferBase":  "Base 构造",
+		"RadioBase":            "Base 构造",
+		"SelectBase":           "Base 构造",
+		"SelectBaseOpen":       "Base 构造",
 		// 不适合声明式
 		"Stack":      "mygo 无对应控件（DSL 用 column/row）",
 		"KeyCapture": "需要 Go 平台对象",
@@ -179,13 +155,6 @@ func buildExcludedSet() map[string]string {
 		"Canvas":      "需要 Go 平台对象",
 		"Overlay":     "DSL 用 popover/modal",
 		"Themed":      "主题由扩展库提供",
-		// 导航按钮
-		"BackButton":        "导航按钮",
-		"ForwardButton":     "导航按钮",
-		"SplitButton":       "用 menu-button 替代",
-		"PrimarySplitButton": "用 primary-button + menu-button 替代",
-		"CheckboxState":     "用 checkbox 替代",
-		"RadioGroup":        "用 segmented/select 替代",
 		// TextBuffer 变体
 		"TextBuffer":        "底层缓冲",
 		"TextBufferBase":    "底层缓冲",
@@ -204,6 +173,8 @@ func buildExcludedSet() map[string]string {
 		// 其他
 		"AlertDialogWith": "用 alert-dialog + buttons 属性",
 		"Textf":           "用 text + 插值表达式",
+		// Toast 相关（已通过 Context 方法实现）
+		"ToastBase": "已通过 toast 组件实现",
 	}
 }
 

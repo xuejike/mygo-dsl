@@ -3,6 +3,7 @@ package ext
 import (
 	"fmt"
 	"reflect"
+	"sort"
 	"sync"
 
 	"github.com/egoist/mygo/ui"
@@ -50,6 +51,7 @@ type Node struct {
 	// 渲染器提供的服务，扩展按需使用。
 	WithScope func(vars map[string]any, fn func()) // 在附加作用域变量中执行 fn（如列表行号）
 	SVG       func(src, name string) *ui.SVG       // 按资源路径或命名图标加载 SVG
+	Bitmap    func(name string) *ui.Bitmap         // 按 handle 名字取宿主注册的位图（实时查找，支持懒注册）
 	Handle    func(name string) *ui.Handle         // 按变量名取 ui.Handle 指针
 	ListState func(name string) *ui.ListState      // 按变量名取 ui.ListState 指针
 	FieldPtr  func(name string) any                // 按变量名取类型化字段指针（ViewModel 模式）
@@ -89,6 +91,7 @@ func (n *Node) Str(name string) string {
 }
 
 // Float 返回数值属性（float64），未设置或类型不符时返回 0。
+// N3 修复：支持所有数值类型。
 func (n *Node) Float(name string) float64 {
 	switch v := n.Props[name].(type) {
 	case float64:
@@ -97,18 +100,51 @@ func (n *Node) Float(name string) float64 {
 		return float64(v)
 	case int:
 		return float64(v)
+	case int8:
+		return float64(v)
+	case int16:
+		return float64(v)
+	case int32:
+		return float64(v)
 	case int64:
+		return float64(v)
+	case uint:
+		return float64(v)
+	case uint8:
+		return float64(v)
+	case uint16:
+		return float64(v)
+	case uint32:
+		return float64(v)
+	case uint64:
 		return float64(v)
 	}
 	return 0
 }
 
 // Int 返回整数属性，未设置或类型不符时返回 0。
+// N3 修复：支持所有数值类型。
 func (n *Node) Int(name string) int {
 	switch v := n.Props[name].(type) {
 	case int:
 		return v
+	case int8:
+		return int(v)
+	case int16:
+		return int(v)
+	case int32:
+		return int(v)
 	case int64:
+		return int(v)
+	case uint:
+		return int(v)
+	case uint8:
+		return int(v)
+	case uint16:
+		return int(v)
+	case uint32:
+		return int(v)
+	case uint64:
 		return int(v)
 	case float64:
 		return int(v)
@@ -119,20 +155,50 @@ func (n *Node) Int(name string) int {
 }
 
 // Bool 返回布尔属性，未设置时返回 false。
+// N3 修复：支持所有数值类型零值判断。
 func (n *Node) Bool(name string) bool {
 	switch v := n.Props[name].(type) {
 	case bool:
 		return v
 	case float64:
 		return v != 0
+	case float32:
+		return v != 0
 	case int:
+		return v != 0
+	case int8:
+		return v != 0
+	case int16:
+		return v != 0
+	case int32:
+		return v != 0
+	case int64:
+		return v != 0
+	case uint:
+		return v != 0
+	case uint8:
+		return v != 0
+	case uint16:
+		return v != 0
+	case uint32:
+		return v != 0
+	case uint64:
 		return v != 0
 	case string:
 		return v != ""
 	case nil:
 		return false
 	default:
-		return true
+		// 使用反射检查零值
+		rv := reflect.ValueOf(v)
+		switch rv.Kind() {
+		case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func:
+			return !rv.IsNil()
+		case reflect.Struct:
+			return true // 非空结构体为 true
+		default:
+			return true
+		}
 	}
 }
 
@@ -244,33 +310,36 @@ func (n *Node) HasEvent(name string) bool { return n.Events[name] }
 
 // Layout 应用通用布局属性（padding gap grow fill width height radius
 // background border tooltip disabled hidden），返回链式调用后的元素。
+// N4 修复：使用 Has 检查属性是否存在，区分「未设置」与零值。
 func (n *Node) Layout(el ui.Element) ui.Element {
 	if vals := n.FloatList("padding"); len(vals) > 0 {
 		el = el.Padding(vals...)
 	}
-	if v := n.Float("gap"); v > 0 {
-		el = el.Gap(float32(v))
+	if n.Has("gap") {
+		el = el.Gap(float32(n.Float("gap")))
 	}
-	if v := n.Float("grow"); v > 0 {
-		el = el.Grow(float32(v))
+	if n.Has("grow") {
+		el = el.Grow(float32(n.Float("grow")))
 	}
 	if n.Bool("fill") {
 		el = el.Fill()
 	}
-	if v := n.Float("width"); v > 0 {
-		el = el.Width(float32(v))
+	if n.Has("width") {
+		el = el.Width(float32(n.Float("width")))
 	}
-	if v := n.Float("height"); v > 0 {
-		el = el.Height(float32(v))
+	if n.Has("height") {
+		el = el.Height(float32(n.Float("height")))
 	}
-	if v := n.Float("radius"); v > 0 {
-		el = el.Radius(float32(v))
+	if n.Has("radius") {
+		el = el.Radius(float32(n.Float("radius")))
 	}
 	if col := n.Color("background"); col != (ui.Color{}) {
 		el = el.Background(col)
 	}
-	if col := n.Color("border"); col != (ui.Color{}) {
-		el = el.Border(1, col)
+	if n.Has("border") {
+		if col := n.Color("border"); col != (ui.Color{}) {
+			el = el.Border(1, col)
+		}
 	}
 	if s := n.Str("tooltip"); s != "" {
 		el = el.Tooltip(s)
@@ -303,6 +372,8 @@ func (n *Node) SetSpecProps(names map[string]bool) {
 // 为方法名，在 Element 类型的方法缓存中查找。若方法存在且签名为
 // "接收 1 个参数、返回 Element"，则尝试类型转换后调用。
 // 方法不存在或类型不匹配时静默跳过，不报错、不 panic。
+// C4 修复：文档化适用模式 - 仅宽松模式可达，严格模式下未声明属性应报错。
+// 建议：在严格模式下禁用 ApplyFallback，或显式声明所有属性。
 func (n *Node) ApplyFallback(el ui.Element) ui.Element {
 	if len(n.Props) == 0 {
 		return el
@@ -311,7 +382,15 @@ func (n *Node) ApplyFallback(el ui.Element) ui.Element {
 	elType := reflect.TypeOf(el)
 	methods := getElementMethods(elType)
 
-	for name, val := range n.Props {
+	// N1 修复：按属性名排序，确保确定性
+	names := make([]string, 0, len(n.Props))
+	for name := range n.Props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		val := n.Props[name]
 		// 跳过 Spec 已声明的属性（由 Spec.Render 自行处理）。
 		if n.specPropSet[name] {
 			continue
@@ -410,6 +489,7 @@ func kebabToPascal(s string) string {
 
 // convertForMethod 尝试将值转换为方法参数类型。
 // 支持：直接赋值、数值转换（float64→float32/int 等）、string→string。
+// N2 修复：禁止 int→string 隐式转换（会产生乱码字符）。
 func convertForMethod(val any, target reflect.Type) (reflect.Value, bool) {
 	if val == nil {
 		return reflect.Zero(target), target.Kind() == reflect.Ptr || target.Kind() == reflect.Interface ||
@@ -421,6 +501,12 @@ func convertForMethod(val any, target reflect.Type) (reflect.Value, bool) {
 	if v.Type().AssignableTo(target) {
 		return v, true
 	}
+	
+	// N2 修复：禁止 int→string 隐式转换
+	if target.Kind() == reflect.String && isNumericKind(v.Kind()) {
+		return reflect.Zero(target), false
+	}
+	
 	if v.Type().ConvertibleTo(target) {
 		// 数值转换（float64→float32、int→float32 等）。
 		switch target.Kind() {
@@ -428,9 +514,23 @@ func convertForMethod(val any, target reflect.Type) (reflect.Value, bool) {
 			reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 			return v.Convert(target), true
+		case reflect.String:
+			// 只允许 string→string（已在 AssignableTo 处理）
+			return reflect.Zero(target), false
 		}
 		return v.Convert(target), true
 	}
 
 	return reflect.Zero(target), false
+}
+
+// isNumericKind 判断是否为数值类型。
+func isNumericKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return true
+	}
+	return false
 }

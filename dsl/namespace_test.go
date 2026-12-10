@@ -111,7 +111,6 @@ func TestExcludedComponents(t *testing.T) {
 		{"stack", "mygo 无对应控件"},
 		{"canvas", "mygo 无对应控件"},
 		{"pointer-area", "mygo 无对应控件"},
-		{"split-button", "请使用 menu-button"},
 		{"checkbox-base", "*Base 构造不由 DSL 提供"},
 	}
 

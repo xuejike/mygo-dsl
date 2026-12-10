@@ -67,20 +67,25 @@ func (vm *SettingsVM) Search() { fmt.Println("搜索", vm.Query) }
 func (vm *SettingsVM) OnQueryChanged() { fmt.Println("query 变了:", vm.Query) }
 
 func main() {
-    doc, err := dsl.Load(uiFS, []string{"ui/settings.mgv"},
-        dsl.WithViewModel("settings", &SettingsVM{}))
-    if err != nil {
-        panic(err) // Load 阶段集中报出全部语法/校验错误
-    }
-
+    // 创建窗口
     w := mygo.NewWindow(mygo.WindowOptions{
         Title:  "设置",
         Width:  680,
         Height: 480,
-        Content: ui.View(func(c *ui.Context) {
-            doc.Render(c, "settings") // 每帧调用
-        }),
     })
+
+    // 加载 DSL 文档，传入 WithWindow 接线主线程钩子
+    doc, err := dsl.Load(uiFS, []string{"ui/settings.mgv"},
+        dsl.WithViewModel("settings", &SettingsVM{}),
+        dsl.WithWindow(w))  // 自动接线 RunOnMain 与 Invalidate
+    if err != nil {
+        panic(err) // Load 阶段集中报出全部语法/校验错误
+    }
+
+    // 设置窗口内容
+    w.SetContent(ui.View(func(c *ui.Context) {
+        doc.Render(c, "settings") // 每帧调用
+    }))
     w.Show()
     mygo.App.Run()
 }

@@ -16,6 +16,19 @@ doc, err := dsl.Load(fsys, files,
 
 表达式解析顺序：**ViewModel 优先，Host 兜底**（变量、函数、动作均如此）。
 
+## 线程安全
+
+`Host` 内部使用 `RWMutex` 保护所有注册表，支持**渲染期懒注册**。你可以在后台 goroutine 中注册图标、位图等资源，渲染器会安全地读取：
+
+```go
+// 后台加载图标
+go func() {
+    svg := loadIconFromNetwork()
+    host.Icon("network-icon", svg)  // 线程安全
+    w.Invalidate()                   // 请求重绘
+}()
+```
+
 ## 翻译：Translate
 
 ```go
@@ -52,12 +65,18 @@ host.RegisterBuiltinFunctions()
 
 ```go
 host.Icon("search", searchSVG)      // *ui.SVG
-host.Image("avatar", avatarBitmapFn) // func(int) *ui.Bitmap
+host.Image("avatar", avatarBitmapFn) // *ui.Bitmap、func() *ui.Bitmap 或 func(int) *ui.Bitmap
 ```
 
 ```vue
 <icon name="search" size="16" />
+<image :handle="iconHandle(i)" width="28" height="28" />
+<avatar name="用户" handle="avatar" size="28" />
 ```
+
+`handle` 位图在渲染期**实时查找**宿主注册表，支持懒注册（如按需提取应用图标，
+加载完成后注册并请求重绘即可）。静态 `handle="..."` 须用 `dsl.WithImageHandles(...)`
+声明；动态 `:handle="..."` 不做加载期校验。
 
 ## 全局变量 / 动作 / 函数
 

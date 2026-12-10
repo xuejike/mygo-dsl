@@ -1,4 +1,4 @@
-// mygo-dsl 命令行：check 校验 .mgv 文件，components 列出已注册组件。
+// mygo-dsl 命令行：check 校验 .mgv 文件，components 列出已注册组件，inspect 导出模板树 JSON。
 package main
 
 import (
@@ -14,7 +14,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "用法: mygo-dsl <check|components> [options] [file.mgv...]")
+		fmt.Fprintln(os.Stderr, "用法: mygo-dsl <check|components|inspect> [options] [file.mgv...]")
 		os.Exit(1)
 	}
 
@@ -27,10 +27,83 @@ func main() {
 		os.Exit(checkCommand(os.Args[2:]))
 	case "components":
 		listComponents()
+	case "inspect":
+		os.Exit(inspectCommand(os.Args[2:]))
 	default:
 		fmt.Fprintf(os.Stderr, "未知命令: %s\n", os.Args[1])
 		os.Exit(1)
 	}
+}
+
+// inspectCommand 处理 inspect 子命令：导出模板树 JSON（静态分析用，无需 ViewModel）。
+func inspectCommand(args []string) int {
+	var (
+		out   string
+		files []string
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--out":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "--out 需要参数")
+				return 1
+			}
+			i++
+			out = args[i]
+		default:
+			if strings.HasPrefix(arg, "-") {
+				fmt.Fprintf(os.Stderr, "未知选项: %s\n", arg)
+				return 1
+			}
+			files = append(files, arg)
+		}
+	}
+	if len(files) == 0 {
+		fmt.Fprintln(os.Stderr, "用法: mygo-dsl inspect [--out file.json] <file.mgv...>")
+		return 1
+	}
+
+	// 按目录分组（与 check 一致）
+	filesByDir := make(map[string][]string)
+	var dirs []string
+	for _, f := range files {
+		dir := filepath.Dir(f)
+		if _, ok := filesByDir[dir]; !ok {
+			dirs = append(dirs, dir)
+		}
+		filesByDir[dir] = append(filesByDir[dir], filepath.Base(f))
+	}
+	sort.Strings(dirs)
+
+	merged := &dsl.InspectResult{Version: dsl.InspectSchemaVersion}
+	for _, dir := range dirs {
+		res, err := dsl.Inspect(os.DirFS(dir), filesByDir[dir])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "解析失败: %v\n", err)
+			return 1
+		}
+		merged.Views = append(merged.Views, res.Views...)
+		merged.Components = append(merged.Components, res.Components...)
+	}
+	sort.Slice(merged.Views, func(i, j int) bool { return merged.Views[i].Name < merged.Views[j].Name })
+
+	data, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "序列化失败: %v\n", err)
+		return 1
+	}
+	data = append(data, '\n')
+	if out == "" {
+		_, err = os.Stdout.Write(data)
+	} else {
+		err = os.WriteFile(out, data, 0644)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "写入失败: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // checkCommand 处理 check 子命令。
@@ -98,27 +171,30 @@ func checkFiles(files []string, lenient bool, schemaFile string, strictNs bool) 
 	}
 
 	// 确定文件系统
-	// 假设所有文件在同一目录
+	// G1 修复：按目录分组文件
 	if len(files) == 0 {
 		return 0
 	}
 
-	dir := filepath.Dir(files[0])
-	baseFiles := make([]string, len(files))
-	for i, f := range files {
-		baseFiles[i] = filepath.Base(f)
+	// 按目录分组
+	filesByDir := make(map[string][]string)
+	for _, f := range files {
+		dir := filepath.Dir(f)
+		filesByDir[dir] = append(filesByDir[dir], filepath.Base(f))
 	}
 
-	// 执行 Check
-	result := dsl.Check(os.DirFS(dir), baseFiles, opts...)
+	// 对每个目录执行 Check
+	for dir, baseFiles := range filesByDir {
+		result := dsl.Check(os.DirFS(dir), baseFiles, opts...)
 
-	// 输出结果
-	for _, err := range result.Errors {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		failed = true
-	}
-	for _, warn := range result.Warnings {
-		fmt.Fprintf(os.Stderr, "警告: %s\n", warn)
+		// 输出结果
+		for _, err := range result.Errors {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", dir, err)
+			failed = true
+		}
+		for _, warn := range result.Warnings {
+			fmt.Fprintf(os.Stderr, "%s: 警告: %s\n", dir, warn)
+		}
 	}
 
 	if !failed {

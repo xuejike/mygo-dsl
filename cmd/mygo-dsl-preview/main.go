@@ -6,7 +6,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/xuejike/mygo-dsl/dsl"
 	"github.com/xuejike/mygo-dsl/internal/preview"
 )
 
@@ -37,15 +39,32 @@ func main() {
 			}
 		case "--theme":
 			i++
-			// TODO: pass theme option
+			if i < len(args) {
+				opts = append(opts, preview.WithTheme(args[i]))
+			}
 		case "--mock":
 			i++
 			if i < len(args) {
 				opts = append(opts, preview.WithMock(args[i]))
 			}
+		case "--capture":
+			i++
+			if i < len(args) {
+				opts = append(opts, preview.WithCapture(args[i]))
+			}
+		case "--exit":
+			opts = append(opts, preview.WithExit())
+		case "--settle":
+			i++
+			if i < len(args) {
+				if ms, err := strconv.Atoi(args[i]); err == nil && ms > 0 {
+					opts = append(opts, preview.WithSettle(time.Duration(ms)*time.Millisecond))
+				}
+			}
 		case "--repeat":
 			i++
-			// TODO: pass repeat option
+			// G2 修复：添加未实现警告
+			fmt.Fprintln(os.Stderr, "警告: --repeat 选项尚未实现")
 		case "--components":
 			listComponents = true
 		case "--gallery":
@@ -56,8 +75,14 @@ func main() {
 	}
 
 	if listComponents {
-		// TODO: 列出已注册组件
-		fmt.Println("已注册组件列表")
+		// G2 修复：实现列出已注册组件
+		for _, info := range dsl.ListComponents() {
+			fmt.Printf("%s", info.Tag)
+			if info.Namespace != "" {
+				fmt.Printf(" (ns: %s)", info.Namespace)
+			}
+			fmt.Println()
+		}
 		return
 	}
 

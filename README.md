@@ -34,9 +34,10 @@ doc.Render(c, "settings")
 - **Vue 风格语法**：`<template>` 视图、`:prop` 动态属性、`@event` 事件、`{{ expr }}` 插值、`v-if / v-else-if / v-else / v-for / v-model` 指令
 - **编译期校验**：未知组件、属性类型错误、表达式语法错误、视图重名等在 `Load` 阶段一次性报出，带 `文件:行:列` 定位
 - **ViewModel 反射绑定**：Go 结构体字段即状态，方法即动作/函数，`mgv` tag 支持重命名、只读、忽略；字段变更自动触发 `On<字段>Changed` 回调
-- **内置组件**：布局（column / row / scroll / divider）、内容（text / icon / image）、交互（button / switch / tabs / number-input / text-input）、虚拟化列表（list / item / empty）
+- **内置组件**：布局（column / row / grid / scroll / divider）、内容（text / icon / image）、交互（button / split-button / switch / tabs / number-input / text-input）、选择（checkbox / checkbox-state / radio / select / combobox / segmented）、数据（table / list / outline / grid-view）、导航（sidebar / tree / breadcrumbs / back-button）、浮层（popover / modal / alert-dialog）、通知（toast）等 90 个组件
 - **自定义组件**：`dsl.Register(&MyComponent{})` 注册结构体原型，属性自动映射为字段，支持宿主依赖注入
 - **主题系统**：内置 onevra 主题 token，表达式中可用 `theme.accent.alpha(0.85)`、`theme.space(2)` 等写法
+- **窗口自适应**：`<template auto-height>` 配合 `doc.FitWindow(w, view)` 实现窗口高度根据内容自动调整，支持动画过渡
 - **快捷键声明**：`<shortcuts>` 块声明按键绑定，支持修饰键、条件表达式与全局快捷键
 - **独立预览器**：`mygo-dsl-preview` 免写 Go 代码预览模板，文件保存即热重载，宽松模式下用 mock 值占位
 
@@ -114,7 +115,24 @@ go run ./cmd/mygo-dsl components                            # 列出已注册组
 
 ## 线程约定
 
-mygo 是即时模式 UI：**视图构建与 ViewModel 读写都在主线程**。`Document.Render` 必须在窗口内容回调（主线程）中调用。数据库、网络等慢操作放到 goroutine，完成后经 `Window.Update(func(){ ... })` 回到主线程修改 ViewModel 字段，再触发重建。切勿在 goroutine 里直接改字段或调用 `Render`。
+mygo 是即时模式 UI：**视图构建与 ViewModel 读写都在主线程**。`Document.Render` 必须在窗口内容回调（主线程）中调用。
+
+**动作执行**：模板中的事件动作（如 `@click="save"`）**默认在主线程同步执行**，可直接读写 ViewModel 字段。如需执行慢操作，应在动作方法内自行开启 goroutine：
+
+```go
+func (vm *MyVM) Save() {
+    // 这里在主线程，可直接读写字段
+    vm.Status = "保存中..."
+    
+    // 慢操作放到后台
+    go func() {
+        doSlowWork()
+        w.Update(func() { vm.Status = "完成" })
+    }()
+}
+```
+
+数据库、网络等慢操作完成后，经 `Window.Update(func(){ ... })` 回到主线程修改 ViewModel 字段，再触发重建。切勿在 goroutine 里直接改字段或调用 `Render`。
 
 ```go
 go func() {
@@ -162,6 +180,8 @@ mygo-dsl/
 │   ├── viewmodel/        # ViewModel 反射绑定与变更通知
 │   ├── render/           # 节点树 → mygo ui 调用翻译、主题、快捷键
 │   ├── assets/           # 静态资源路径解析与缓存
+│   ├── display/          # 多显示器管理与 DPI 感知
+│   ├── strutil/          # 字符串处理工具（kebab-case 转换等）
 │   └── preview/          # 独立预览窗口与热重载
 ├── cmd/
 │   ├── mygo-dsl/         # check / components 命令

@@ -8,6 +8,7 @@
 package mygoui
 
 import (
+	"reflect"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -49,6 +50,8 @@ var specs = []ext.Spec{
 	popoverMenuButtonSpec(),
 	menuItemSpec(),
 	menuSeparatorSpec(),
+	splitButtonSpec(),
+	primarySplitButtonSpec(),
 	// 浮层
 	popoverSpec(),
 	modalSpec(),
@@ -66,11 +69,15 @@ var specs = []ext.Spec{
 	treeSpec(),
 	treeItemSpec(),
 	findBarSpec(),
+	backButtonSpec(),
+	forwardButtonSpec(),
 	// 数据
 	tableSpec(),
 	gridViewSpec(),
 	columnDefSpec(),
 	cellSpec(),
+	outlineSpec(),
+	outlineTableSpec(),
 	// 指示
 	progressSpec(),
 	spinnerSpec(),
@@ -85,7 +92,10 @@ var specs = []ext.Spec{
 	ratingSpec(),
 	// 选择
 	checkboxSpec(),
+	checkboxStateSpec(),
 	checkboxGroupSpec(),
+	radioSpec(),
+	radioGroupSpec(),
 	toggleSpec(),
 	toggleGroupSpec(),
 	segmentedSpec(),
@@ -104,6 +114,8 @@ var specs = []ext.Spec{
 	colorPickerSpec(),
 	colorWellSpec(),
 	listSpec(),
+	// 通知
+	toastSpec(),
 	// 结构标签
 	structuralSpec("item"),  // list 的行模板（作用域变量 i 为行号）
 	structuralSpec("empty"), // list 的空态内容
@@ -194,11 +206,11 @@ func gridSpec() ext.Spec {
 		),
 		Container: true,
 		Render: func(c *ui.Context, n *ext.Node) {
-			el := n.Layout(ui.Grid(c))
+			el := ui.Grid(c)
 			if v := n.Int("columns"); v > 0 {
-				// Grid 的列数通过 Columns 方法设置（如果存在）
-				// 当前 mygo Grid 可能不支持，先留空
+				el = el.Columns(v)
 			}
+			el = n.Layout(el)
 			if n.Children != nil {
 				el.Children(n.Children)
 			}
@@ -1102,8 +1114,9 @@ func progressSpec() ext.Spec {
 
 func spinnerSpec() ext.Spec {
 	return ext.Spec{
-		Tag:   "spinner",
-		Props: layoutProps(),
+		Tag:         "spinner",
+		Constructor: "Spinner", // M6 修复：添加 Constructor 字段
+		Props:       layoutProps(),
 		Render: func(c *ui.Context, n *ext.Node) {
 			n.Layout(ui.Spinner(c))
 		},
@@ -1155,16 +1168,22 @@ func avatarSpec() ext.Spec {
 		Props: withLayout(
 			ext.Prop{Name: "name", Type: ext.String},
 			ext.Prop{Name: "handle", Type: ext.String},
+			ext.Prop{Name: "size", Type: ext.Float},
 		),
 		Render: func(c *ui.Context, n *ext.Node) {
 			name := n.Str("name")
 			var bmp *ui.Bitmap
 
-			// :handle 提供头像图片
-			// TODO: 从 n.Handle 或其他方式获取位图
-			_ = n.Str("handle")
+			// :handle 提供头像图片（宿主注册的位图，实时查找）
+			if handleName := n.Str("handle"); handleName != "" && n.Bitmap != nil {
+				bmp = n.Bitmap(handleName)
+			}
 
-			n.Layout(ui.Avatar(c, name, bmp))
+			el := ui.Avatar(c, name, bmp)
+			if v := n.Float("size"); v > 0 {
+				el = el.Size(float32(v), float32(v))
+			}
+			n.Layout(el)
 		},
 	}
 }
@@ -1473,10 +1492,14 @@ func breadcrumbsSpec() ext.Spec {
 				ptr = &tmp
 			}
 			items := n.Strings("items")
+			// 记录当前值，用于检测变化
+			prev := *ptr
 			el := ui.Breadcrumbs(c, items, ptr)
 			el = n.Layout(el)
-			// Breadcrumbs 通过 ptr 变化触发选择
-			// 这里简化处理，实际可能需要更复杂的状态跟踪
+			// 如果 ptr 值变化，触发 @choose 事件
+			if n.HasEvent("choose") && *ptr != prev {
+				n.Emit("choose", *ptr)
+			}
 		},
 	}
 }
@@ -1514,12 +1537,17 @@ func sidebarItemSpec() ext.Spec {
 		Props: withLayout(
 			ext.Prop{Name: "id", Type: ext.String},
 			ext.Prop{Name: "label", Type: ext.String},
+			ext.Prop{Name: "icon", Type: ext.String},
 		),
 		Render: func(c *ui.Context, n *ext.Node) {
 			id := n.Str("id")
 			label := n.Str("label")
-			// icon 暂不支持，传 nil
-			ui.SidebarItem(c, id, nil, label)
+			// icon 属性：支持 src 路径或 name 命名图标
+			var svg *ui.SVG
+			if iconName := n.Str("icon"); iconName != "" && n.SVG != nil {
+				svg = n.SVG(iconName, iconName)
+			}
+			ui.SidebarItem(c, id, svg, label)
 		},
 	}
 }
@@ -1648,6 +1676,7 @@ func tableSpec() ext.Spec {
 		Constructor: "Table",
 		Props: withLayout(
 			ext.Prop{Name: "rows", Type: ext.Int},
+			ext.Prop{Name: "state", Type: ext.String},
 		),
 		Slots:     []string{"column-def", "cell"},
 		Container: true,
@@ -1670,8 +1699,12 @@ func tableSpec() ext.Spec {
 				return
 			}
 			rows := n.Int("rows")
-			// ListState 暂不支持，传 nil
-			el := ui.Table(c, nil, columns, rows, func(row, col int) {
+			// ListState 支持：通过 state 属性绑定 ViewModel 中的 ui.ListState 字段
+			var state *ui.ListState
+			if n.ListState != nil {
+				state = n.ListState(n.Str("state"))
+			}
+			el := ui.Table(c, state, columns, rows, func(row, col int) {
 				// 渲染 cell 槽，传递 row/col 作用域变量
 				cellChildren := n.SlotChildren("cell")
 				if len(cellChildren) > 0 && cellChildren[0].Render != nil {
@@ -1693,6 +1726,7 @@ func gridViewSpec() ext.Spec {
 			ext.Prop{Name: "count", Type: ext.Int},
 			ext.Prop{Name: "min-width", Type: ext.Float},
 			ext.Prop{Name: "height", Type: ext.Float},
+			ext.Prop{Name: "state", Type: ext.String},
 		),
 		Container: true,
 		Render: func(c *ui.Context, n *ext.Node) {
@@ -1705,8 +1739,18 @@ func gridViewSpec() ext.Spec {
 			if height == 0 {
 				height = 100
 			}
-			// GridState 暂不支持，传 nil
-			el := ui.GridView(c, nil, count, minWidth, height, func(i int) {
+			// GridState 支持：通过 state 属性绑定 ViewModel 中的 ui.GridState 字段
+			var state *ui.GridState
+			if n.Var != nil {
+				if stateName := n.Str("state"); stateName != "" {
+					if v, ok := n.Var(stateName); ok {
+						if gs, ok := v.(*ui.GridState); ok {
+							state = gs
+						}
+					}
+				}
+			}
+			el := ui.GridView(c, state, count, minWidth, height, func(i int) {
 				// 渲染子节点，传递 i 作用域变量
 				if n.Children != nil {
 					n.WithScope(map[string]any{"i": i}, func() {
@@ -1878,10 +1922,13 @@ func imageSpec() ext.Spec {
 			src := n.Str("src")
 
 			if handleName != "" {
-				// 通过宿主注册的图像加载函数获取位图
+				// 通过宿主注册的位图 handle 获取图像（实时查找，支持懒注册）
 				// 宿主通过 WithImageHandles 声明可用的 handle 名字
-				// 实际加载由 Host.Images 提供
-				// TODO: 从 n.Handle 或其他方式获取位图
+				if n.Bitmap != nil {
+					if bmp := n.Bitmap(handleName); bmp != nil {
+						source = bmp
+					}
+				}
 			} else if src != "" {
 				// 尝试作为 SVG 加载
 				if n.SVG != nil {
@@ -2055,9 +2102,14 @@ func textInputSpec() ext.Spec {
 		Models: []ext.Model{{Type: ext.ModelString}},
 		Events: []string{"change", "submit"},
 		Render: func(c *ui.Context, n *ext.Node) {
+			// C3 修复：统一「未绑定→帧内临时变量」策略
 			var ptr *string
-			if p, ok := n.ModelPtr().(*string); ok {
+			if p, ok := n.ModelPtr().(*string); ok && p != nil {
 				ptr = p
+			} else {
+				// 未绑定 v-model 时使用帧内临时变量
+				var temp string
+				ptr = &temp
 			}
 			// bare：无内边距/背景/边框的裸输入框（ui.TextInputBase）
 			var el ui.Element
@@ -2092,6 +2144,440 @@ func textInputSpec() ext.Spec {
 	}
 }
 
+// checkboxStateSpec 是三态复选框（ui.CheckboxState）。
+// v-model 绑定 int 字段：0=CheckOff, 1=CheckOn, 2=CheckMixed。
+func checkboxStateSpec() ext.Spec {
+	return ext.Spec{
+		Tag:         "checkbox-state",
+		Constructor: "CheckboxState",
+		Props: withLayout(
+			ext.Prop{Name: "label", Type: ext.String},
+		),
+		Models: []ext.Model{{Type: ext.ModelInt}},
+		Events: []string{"change"},
+		Render: func(c *ui.Context, n *ext.Node) {
+			// 将 int 指针转为 CheckState 指针
+			var state ui.CheckState
+			var statePtr *ui.CheckState = &state
+			if p, ok := n.ModelPtr().(*int); ok && p != nil {
+				switch *p {
+				case 1:
+					state = ui.CheckOn
+				case 2:
+					state = ui.CheckMixed
+				default:
+					state = ui.CheckOff
+				}
+			}
+			el := ui.CheckboxState(c, statePtr, n.Str("label"))
+			el = n.Layout(el)
+			// C1 修复：无条件注册 OnChange 做回写，Emit 仅在 HasEvent 时调用
+			el.OnChange(func() {
+				// 回写 int 字段
+				if p, ok := n.ModelPtr().(*int); ok && p != nil {
+					switch *statePtr {
+					case ui.CheckOn:
+						*p = 1
+					case ui.CheckMixed:
+						*p = 2
+					default:
+						*p = 0
+					}
+				}
+				if n.HasEvent("change") {
+					n.Emit("change")
+				}
+			})
+		},
+	}
+}
+
+// radioSpec 是单选按钮（ui.Radio[string] 特化）。
+// v-model 绑定 string 字段，value 属性为该选项的值。
+func radioSpec() ext.Spec {
+	return ext.Spec{
+		Tag:         "radio",
+		Constructor: "Radio",
+		Props: withLayout(
+			ext.Prop{Name: "value", Type: ext.String},
+			ext.Prop{Name: "label", Type: ext.String},
+		),
+		Models: []ext.Model{{Type: ext.ModelString}},
+		Events: []string{"change"},
+		Render: func(c *ui.Context, n *ext.Node) {
+			var ptr *string
+			if p, ok := n.ModelPtr().(*string); ok {
+				ptr = p
+			}
+			if ptr == nil {
+				tmp := ""
+				ptr = &tmp
+			}
+			value := n.Str("value")
+			label := n.Str("label")
+			el := ui.Radio(c, ptr, value, label)
+			el = n.Layout(el)
+			if n.HasEvent("change") {
+				el.OnChange(func() { n.Emit("change") })
+			}
+		},
+	}
+}
+
+// radioGroupSpec 是单选按钮组容器（ui.RadioGroup）。
+func radioGroupSpec() ext.Spec {
+	return ext.Spec{
+		Tag:         "radio-group",
+		Constructor: "RadioGroup",
+		Props:       layoutProps(),
+		Container:   true,
+		Render: func(c *ui.Context, n *ext.Node) {
+			el := ui.RadioGroup(c, func() {
+				if n.Children != nil {
+					n.Children()
+				}
+			})
+			n.Layout(el)
+		},
+	}
+}
+
+// splitButtonSpec 是分割按钮（ui.SplitButton）。
+// 包含主按钮和下拉菜单箭头。
+func splitButtonSpec() ext.Spec {
+	return ext.Spec{
+		Tag:         "split-button",
+		Constructor: "SplitButton",
+		Props: withLayout(
+			ext.Prop{Name: "label", Type: ext.String},
+		),
+		Slots:     []string{"menu-item", "menu-separator"},
+		Container: true,
+		Events:    []string{"click", "select"},
+		Render: func(c *ui.Context, n *ext.Node) {
+			label := n.Str("label")
+			if label == "" {
+				label = n.Text
+			}
+			parts := ui.SplitButton(c, label)
+			// 主按钮点击事件
+			if n.HasEvent("click") {
+				if parts.Button.Clicked() {
+					n.Emit("click")
+				}
+			}
+			// 箭头菜单
+			parts.Arrow.Menu(func(m *ui.Menu) {
+				for _, ch := range n.OrderedChildren {
+					switch ch.Tag {
+					case "menu-item":
+						text := ch.Text
+						it := m.Item(text)
+						if v, ok := ch.Props["disabled"].(bool); ok && v {
+							it.Disabled(true)
+						}
+						if it.Chosen() && n.HasEvent("select") {
+							n.Emit("select", text)
+						}
+					case "menu-separator":
+						m.Separator()
+					}
+				}
+			})
+			n.Layout(parts.Group)
+		},
+	}
+}
+
+// primarySplitButtonSpec 是主要分割按钮（ui.PrimarySplitButton）。
+func primarySplitButtonSpec() ext.Spec {
+	return ext.Spec{
+		Tag:         "primary-split-button",
+		Constructor: "PrimarySplitButton",
+		Props: withLayout(
+			ext.Prop{Name: "label", Type: ext.String},
+		),
+		Slots:     []string{"menu-item", "menu-separator"},
+		Container: true,
+		Events:    []string{"click", "select"},
+		Render: func(c *ui.Context, n *ext.Node) {
+			label := n.Str("label")
+			if label == "" {
+				label = n.Text
+			}
+			parts := ui.PrimarySplitButton(c, label)
+			// 主按钮点击事件
+			if n.HasEvent("click") {
+				if parts.Button.Clicked() {
+					n.Emit("click")
+				}
+			}
+			// 箭头菜单
+			parts.Arrow.Menu(func(m *ui.Menu) {
+				for _, ch := range n.OrderedChildren {
+					switch ch.Tag {
+					case "menu-item":
+						text := ch.Text
+						it := m.Item(text)
+						if v, ok := ch.Props["disabled"].(bool); ok && v {
+							it.Disabled(true)
+						}
+						if it.Chosen() && n.HasEvent("select") {
+							n.Emit("select", text)
+						}
+					case "menu-separator":
+						m.Separator()
+					}
+				}
+			})
+			n.Layout(parts.Group)
+		},
+	}
+}
+
+// backButtonSpec 是后退按钮（ui.BackButton）。
+// 需要 ViewModel 中提供 ui.Router 字段，通过 router 属性绑定。
+func backButtonSpec() ext.Spec {
+	return ext.Spec{
+		Tag:         "back-button",
+		Constructor: "BackButton",
+		Props: withLayout(
+			ext.Prop{Name: "router", Type: ext.String},
+		),
+		Render: func(c *ui.Context, n *ext.Node) {
+			var router *ui.Router
+			if n.Var != nil {
+				if routerName := n.Str("router"); routerName != "" {
+					if v, ok := n.Var(routerName); ok {
+						if r, ok := v.(*ui.Router); ok {
+							router = r
+						}
+					}
+				}
+			}
+			if router != nil {
+				el := ui.BackButton(c, router)
+				n.Layout(el)
+			}
+		},
+	}
+}
+
+// forwardButtonSpec 是前进按钮（ui.ForwardButton）。
+// 需要 ViewModel 中提供 ui.Router 字段，通过 router 属性绑定。
+func forwardButtonSpec() ext.Spec {
+	return ext.Spec{
+		Tag:         "forward-button",
+		Constructor: "ForwardButton",
+		Props: withLayout(
+			ext.Prop{Name: "router", Type: ext.String},
+		),
+		Render: func(c *ui.Context, n *ext.Node) {
+			var router *ui.Router
+			if n.Var != nil {
+				if routerName := n.Str("router"); routerName != "" {
+					if v, ok := n.Var(routerName); ok {
+						if r, ok := v.(*ui.Router); ok {
+							router = r
+						}
+					}
+				}
+			}
+			if router != nil {
+				el := ui.ForwardButton(c, router)
+				n.Layout(el)
+			}
+		},
+	}
+}
+
+// outlineSpec 是大纲树（ui.Outline[any] 特化）。
+// 用于显示树形结构数据，如文件浏览器。
+func outlineSpec() ext.Spec {
+	return ext.Spec{
+		Tag:         "outline",
+		Constructor: "Outline",
+		Props: withLayout(
+			ext.Prop{Name: "state", Type: ext.String},
+			ext.Prop{Name: "roots", Type: ext.List},
+			ext.Prop{Name: "children-fn", Type: ext.String},
+		),
+		Events:    []string{"select"},
+		Container: true,
+		Render: func(c *ui.Context, n *ext.Node) {
+			// 获取 roots 数据
+			var roots []any
+			if v := n.Prop("roots"); v != nil {
+				if arr, ok := v.([]any); ok {
+					roots = arr
+				}
+			}
+			if len(roots) == 0 {
+				return
+			}
+			// 获取 children 函数
+			var childrenFn func(any) []any
+			if fnName := n.Str("children-fn"); fnName != "" && n.Var != nil {
+				if v, ok := n.Var(fnName); ok {
+					if fn, ok := v.(func(any) []any); ok {
+						childrenFn = fn
+					}
+				}
+			}
+			if childrenFn == nil {
+				return
+			}
+			// 获取 state
+			var state *ui.OutlineState[any]
+			if n.Var != nil {
+				if stateName := n.Str("state"); stateName != "" {
+					if v, ok := n.Var(stateName); ok {
+						if s, ok := v.(*ui.OutlineState[any]); ok {
+							state = s
+						}
+					}
+				}
+			}
+			el := ui.Outline(c, state, roots, childrenFn, func(item any) {
+				if n.Children != nil {
+					n.WithScope(map[string]any{"item": item}, func() {
+						n.Children()
+					})
+				}
+			})
+			n.Layout(el)
+		},
+	}
+}
+
+// outlineTableSpec 是大纲表格（ui.OutlineTable[any] 特化）。
+// 用于显示树形结构数据的表格形式。
+func outlineTableSpec() ext.Spec {
+	return ext.Spec{
+		Tag:         "outline-table",
+		Constructor: "OutlineTable",
+		Props: withLayout(
+			ext.Prop{Name: "state", Type: ext.String},
+			ext.Prop{Name: "roots", Type: ext.List},
+			ext.Prop{Name: "children-fn", Type: ext.String},
+		),
+		Slots:     []string{"column-def", "cell"},
+		Container: true,
+		Render: func(c *ui.Context, n *ext.Node) {
+			// 收集列定义
+			var columns []ui.TableColumn
+			for _, ch := range n.SlotChildren("column-def") {
+				col := ui.TableColumn{
+					Title: ch.Text,
+				}
+				if id, ok := ch.Props["id"].(string); ok {
+					col.ID = id
+				}
+				if width, ok := ch.Props["width"].(float64); ok {
+					col.Width = float32(width)
+				}
+				columns = append(columns, col)
+			}
+			if len(columns) == 0 {
+				return
+			}
+			// 获取 roots 数据
+			var roots []any
+			if v := n.Prop("roots"); v != nil {
+				if arr, ok := v.([]any); ok {
+					roots = arr
+				}
+			}
+			if len(roots) == 0 {
+				return
+			}
+			// 获取 children 函数
+			var childrenFn func(any) []any
+			if fnName := n.Str("children-fn"); fnName != "" && n.Var != nil {
+				if v, ok := n.Var(fnName); ok {
+					if fn, ok := v.(func(any) []any); ok {
+						childrenFn = fn
+					}
+				}
+			}
+			if childrenFn == nil {
+				return
+			}
+			// 获取 state
+			var state *ui.OutlineState[any]
+			if n.Var != nil {
+				if stateName := n.Str("state"); stateName != "" {
+					if v, ok := n.Var(stateName); ok {
+						if s, ok := v.(*ui.OutlineState[any]); ok {
+							state = s
+						}
+					}
+				}
+			}
+			el := ui.OutlineTable(c, state, columns, roots, childrenFn, func(item any, col int) {
+				cellChildren := n.SlotChildren("cell")
+				if len(cellChildren) > 0 && cellChildren[0].Render != nil {
+					n.WithScope(map[string]any{"item": item, "col": col}, func() {
+						cellChildren[0].Render()
+					})
+				}
+			})
+			n.Layout(el)
+		},
+	}
+}
+
+// toastSpec 是 Toast 通知组件。
+// 通过 Context 方法显示通知，不是传统 UI 组件。
+// 属性：message（消息）、type（类型：error/success/info/warning）、
+// timeout（超时时间，毫秒）、action（操作按钮文字）、on-action（操作事件）。
+func toastSpec() ext.Spec {
+	return ext.Spec{
+		Tag:         "toast",
+		Constructor: "Toast",
+		Props: withLayout(
+			ext.Prop{Name: "message", Type: ext.String},
+			ext.Prop{Name: "title", Type: ext.String},
+			ext.Prop{Name: "description", Type: ext.String},
+			ext.Prop{Name: "type", Type: ext.String},
+			ext.Prop{Name: "timeout", Type: ext.Int},
+			ext.Prop{Name: "action", Type: ext.String},
+		),
+		Events: []string{"action", "close"},
+		Render: func(c *ui.Context, n *ext.Node) {
+			message := n.Str("message")
+			title := n.Str("title")
+			if title == "" {
+				title = message
+			}
+			if title == "" {
+				return
+			}
+			toast := ui.Toast{
+				ID:          title,
+				Title:       title,
+				Description: n.Str("description"),
+				Type:        n.Str("type"),
+				Action:      n.Str("action"),
+			}
+			if timeout := n.Int("timeout"); timeout > 0 {
+				toast.Timeout = time.Duration(timeout) * time.Millisecond
+			}
+			if n.HasEvent("action") {
+				toast.OnAction = func() {
+					n.Emit("action")
+				}
+			}
+			if n.HasEvent("close") {
+				toast.OnClose = func() {
+					n.Emit("close")
+				}
+			}
+			c.AddToast(toast)
+		},
+	}
+}
+
 func listSpec() ext.Spec {
 	return ext.Spec{
 		Tag:         "list",
@@ -2115,12 +2601,15 @@ func listSpec() ext.Spec {
 			}
 			count := n.Int("count")
 
-			// Resolver 模式：从 source 属性获取 []any 数据源
+			// Resolver 模式：从 source 属性获取数据源
+			// C2 修复：使用 reflect 支持各种切片类型（[]string, []int 等）
 			if count == 0 && n.Var != nil {
 				if srcName := n.Str("source"); srcName != "" {
 					if src, ok := n.Var(srcName); ok {
-						if items, ok := src.([]any); ok {
-							count = len(items)
+						rv := reflect.ValueOf(src)
+						switch rv.Kind() {
+						case reflect.Slice, reflect.Array:
+							count = rv.Len()
 						}
 					}
 				}

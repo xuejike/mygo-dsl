@@ -37,9 +37,11 @@ func themeSnapshot(host *Host) map[string]func(*ui.Context) {
 	}
 	themeMu.RUnlock()
 	if host != nil {
+		host.mu.RLock()
 		for name, fn := range host.themes {
 			out[name] = fn
 		}
+		host.mu.RUnlock()
 	}
 	return out
 }

@@ -32,6 +32,7 @@ func (r *Renderer) applyShortcuts(c *ui.Context) {
 }
 
 // PrepareShortcuts 在加载期预解析修饰键/键名并预建动作闭包，避免每帧重复开销。
+// 动作参数已在 compileShortcut 期预编译，闭包只对预编译表达式求值后分发。
 func (r *Renderer) PrepareShortcuts() error {
 	for _, s := range r.shortcuts {
 		mods, err := ParseMods(s.Mod)
@@ -43,8 +44,10 @@ func (r *Renderer) PrepareShortcuts() error {
 			return err
 		}
 		s.Mods, s.KeyCode = mods, key
-		action := s.Action
-		s.fn = func() { r.callAction(action, parser.Pos{}) }
+		// 使用预编译字段，触发路径零解析零编译
+		actionName := s.ActionName
+		argExprs := s.ActionArgExprs
+		s.fn = func() { r.callAction(actionName, argExprs, parser.Pos{}) }
 	}
 	return nil
 }

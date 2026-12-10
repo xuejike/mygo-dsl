@@ -21,10 +21,11 @@ func (p Pos) String() string {
 
 // Template 表示一个 <template name="..."> 视图。
 type Template struct {
-	Pos   Pos
-	Name  string
-	Theme string
-	Root  *Node
+	Pos        Pos
+	Name       string
+	Theme      string
+	AutoHeight bool // 窗体高度自适应内容
+	Root       *Node
 }
 
 // Component 表示一个 <component name props emits> 模板内组件声明。
@@ -203,12 +204,15 @@ func (p *parser) parseTemplate() (*Template, error) {
 
 	name := ""
 	theme := ""
+	autoHeight := false
 	for _, a := range attrs {
 		switch a.Name {
 		case "name":
 			name = a.Value
 		case "theme":
 			theme = a.Value
+		case "auto-height":
+			autoHeight = true
 		}
 	}
 	if name == "" {
@@ -218,7 +222,7 @@ func (p *parser) parseTemplate() (*Template, error) {
 	// 自闭合？
 	if p.lookAhead("/>") {
 		p.advanceN(2)
-		return &Template{Pos: pos, Name: name, Theme: theme}, nil
+		return &Template{Pos: pos, Name: name, Theme: theme, AutoHeight: autoHeight}, nil
 	}
 
 	// 消费 >
@@ -233,7 +237,7 @@ func (p *parser) parseTemplate() (*Template, error) {
 		return nil, err
 	}
 
-	return &Template{Pos: pos, Name: name, Theme: theme, Root: root}, nil
+	return &Template{Pos: pos, Name: name, Theme: theme, AutoHeight: autoHeight, Root: root}, nil
 }
 
 // parseComponent 解析 <component name props emits logic> 声明。

@@ -1,0 +1,76 @@
+# mygo-dsl
+
+> Vue 风格的 Go 桌面 UI DSL。用 .mgv 模板描述界面，用 Go 结构体承载状态，编译期校验，即时模式渲染。
+
+## 项目概述
+
+mygo-dsl 是面向 [mygo](https://github.com/egoist/mygo) 桌面 UI 框架的声明式 DSL。
+
+**项目定位**：只加 DSL，不加组件。内置组件全部映射自 mygo `ui` 与 [onevra](https://github.com/oneo-me/onevra) 组件库的既有能力。
+
+核心能力：
+- Vue 风格语法：`<template>`、`:prop`、`@event`、`{{ expr }}`、`v-if/v-for/v-model`
+- 编译期校验：未知组件、属性类型错误在 Load 阶段一次性报出
+- ViewModel 反射绑定：Go 结构体字段即状态、方法即动作
+- 主题系统：内置 onevra 主题 token
+- 窗口自适应：`auto-height` 属性配合 `FitWindow` 实现内容高度自适应
+- 独立预览器：免写 Go 代码预览模板
+
+## 文档索引
+
+### 指南
+
+- [简介](./docs/guide/introduction.md): 项目定位、核心概念、与 Vue 的差异
+- [快速上手](./docs/guide/getting-started.md): 安装、加载渲染、最小示例
+- [模板语法](./docs/guide/syntax.md): 属性四形态、指令、插值、注释
+- [ViewModel 绑定](./docs/guide/viewmodel.md): Go 结构体映射、mgv tag、变更回调
+- [表达式](./docs/guide/expressions.md): 字面量、标识符、调用、运算符、受限语法
+- [内置组件](./docs/guide/components.md): 布局、内容、交互组件速查与 mygo 升级适配
+- [自定义组件](./docs/guide/custom-components.md): 注册结构体原型、属性映射、依赖注入
+- [快捷键](./docs/guide/shortcuts.md): `<shortcuts>` 块、修饰键、条件表达式
+- [主题](./docs/guide/theming.md): theme token、深浅色、自定义主题
+- [静态资源](./docs/guide/assets.md): 图标、图片路径解析与缓存
+- [宿主集成](./docs/guide/host.md): Host 接口、Icon 注册、依赖注入
+- [预览器](./docs/guide/preview.md): mygo-dsl-preview 使用、热重载、宽松模式
+
+### 参考
+
+- [API 参考](./docs/reference/api.md): Load、Document、Register 等公开 API
+- [CLI 命令](./docs/reference/cli.md): check、components 命令行工具
+- [错误信息](./docs/reference/errors.md): 常见错误与解决方案
+
+### 性能
+
+- [性能基线](./docs/performance/baseline.md): 渲染性能测试与优化建议
+
+### Agent Skill
+
+- [mygo-dsl Skill](./skills/mygo-dsl/SKILL.md): AI 编码助手技能，编写 .mgv 模板与 ViewModel 代码
+- [Skill 参考](./skills/mygo-dsl/references/components.md): 组件属性详细参考
+
+## 项目结构
+
+```
+mygo-dsl/
+├── dsl/                  # 公开 API：Load / Document / Host / Register
+├── internal/
+│   ├── parser/           # .mgv 扫描与解析
+│   ├── expr/             # 表达式词法/语法分析与求值
+│   ├── schema/           # 组件属性表与静态值校验
+│   ├── viewmodel/        # ViewModel 反射绑定与变更通知
+│   ├── render/           # 节点树 → mygo ui 调用翻译
+│   ├── assets/           # 静态资源路径解析与缓存
+│   └── preview/          # 独立预览窗口与热重载
+├── cmd/
+│   ├── mygo-dsl/         # check / components 命令
+│   └── mygo-dsl-preview/ # 预览器 CLI
+├── docs/                 # VitePress 文档站源码
+├── skills/mygo-dsl/      # Agent Skill
+└── examples/             # 可运行示例
+```
+
+## 相关链接
+
+- 文档站：https://xuejike.github.io/mygo-dsl/
+- GitHub：https://github.com/xuejike/mygo-dsl
+- 相关项目：[mygo-dsl-onevra](../mygo-dsl-onevra/) (onevra 组件扩展库)

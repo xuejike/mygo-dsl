@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/xuejike/mygo-dsl/internal/strutil"
 )
 
 // ConvertRule 属性值到字段的类型转换规则。
@@ -103,7 +105,7 @@ func Build(t reflect.Type) *ComponentMeta {
 		// 函数字段：On* 且签名 func() → 事件
 		if ft.Kind() == reflect.Func {
 			if strings.HasPrefix(f.Name, "On") && ft.NumIn() == 0 && ft.NumOut() == 0 {
-				eventName := toKebabCase(f.Name[2:])
+				eventName := strutil.ToKebabCase(f.Name[2:])
 				meta.Events[eventName] = &EventMeta{
 					FieldIndex: i,
 					FuncType:   ft,
@@ -124,7 +126,7 @@ func Build(t reflect.Type) *ComponentMeta {
 		}
 
 		// 普通值字段 → 属性
-		propName := toKebabCase(f.Name)
+		propName := strutil.ToKebabCase(f.Name)
 		meta.Props[propName] = &PropMeta{
 			FieldIndex: i,
 			FieldType:  ft,
@@ -164,18 +166,6 @@ func isNumericKind(k reflect.Kind) bool {
 		return true
 	}
 	return false
-}
-
-// toKebabCase 将 PascalCase 转为 kebab-case。
-func toKebabCase(s string) string {
-	var result []rune
-	for i, r := range s {
-		if i > 0 && r >= 'A' && r <= 'Z' {
-			result = append(result, '-')
-		}
-		result = append(result, unicode.ToLower(r))
-	}
-	return string(result)
 }
 
 // 全局缓存
@@ -268,4 +258,16 @@ func ClearElementMethods() {
 	elementMethodCacheMu.Lock()
 	elementMethodCache = make(map[reflect.Type]map[string]reflect.Method)
 	elementMethodCacheMu.Unlock()
+}
+
+// toKebabCase 将 PascalCase 转为 kebab-case。
+func toKebabCase(s string) string {
+	var result []rune
+	for i, r := range s {
+		if i > 0 && r >= 'A' && r <= 'Z' {
+			result = append(result, '-')
+		}
+		result = append(result, unicode.ToLower(r))
+	}
+	return string(result)
 }

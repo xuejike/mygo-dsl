@@ -3,6 +3,7 @@ package expr
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"unicode"
@@ -22,14 +23,22 @@ type Context interface {
 }
 
 // Compile 编译表达式字符串。
-func Compile(src string) (Expr, error) {
+// E3 修复：添加 recover 防止解析器 panic 导致整个进程崩溃。
+func Compile(src string) (expr Expr, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			expr = nil
+			err = fmt.Errorf("表达式解析 panic: %v", r)
+		}
+	}()
+	
 	l := &lexer{src: src}
 	tokens, err := l.tokenize()
 	if err != nil {
 		return nil, err
 	}
 	p := &exprParser{tokens: tokens, src: src}
-	expr, err := p.parseExpr()
+	expr, err = p.parseExpr()
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +278,10 @@ type exprParser struct {
 	tokens []token
 	pos    int
 	src    string
+	depth  int // E3 修复：递归深度
 }
+
+const maxExprDepth = 100 // 最大递归深度
 
 func (p *exprParser) peek() token {
 	if p.pos >= len(p.tokens) {
@@ -293,6 +305,21 @@ func (p *exprParser) expect(kind tokenKind) (token, error) {
 	return t, nil
 }
 
+// checkDepth 检查递归深度，防止栈溢出（E3 修复）。
+func (p *exprParser) checkDepth() error {
+	p.depth++
+	if p.depth > maxExprDepth {
+		return fmt.Errorf("表达式嵌套过深（超过 %d 层）", maxExprDepth)
+	}
+	return nil
+}
+
+func (p *exprParser) decDepth() {
+	if p.depth > 0 {
+		p.depth--
+	}
+}
+
 func kindName(k tokenKind) string {
 	switch k {
 	case tokEOF:
@@ -306,7 +333,7 @@ func kindName(k tokenKind) string {
 	case tokIdent:
 		return "标识符"
 	case tokRParen:
-		return ")";
+		return ")"
 	case tokRBracket:
 		return "]"
 	default:
@@ -319,6 +346,11 @@ func (p *exprParser) parseExpr() (Expr, error) {
 }
 
 func (p *exprParser) parseTernary() (Expr, error) {
+	if err := p.checkDepth(); err != nil {
+		return nil, err
+	}
+	defer p.decDepth()
+	
 	cond, err := p.parseOr()
 	if err != nil {
 		return nil, err
@@ -799,11 +831,32 @@ func toBool(v any) bool {
 	}
 }
 
+// toFloat 将各种数值类型转换为 float64（E2 修复：支持所有数值类型）。
 func toFloat(v any) (float64, bool) {
 	switch val := v.(type) {
 	case float64:
 		return val, true
+	case float32:
+		return float64(val), true
 	case int:
+		return float64(val), true
+	case int8:
+		return float64(val), true
+	case int16:
+		return float64(val), true
+	case int32:
+		return float64(val), true
+	case int64:
+		return float64(val), true
+	case uint:
+		return float64(val), true
+	case uint8:
+		return float64(val), true
+	case uint16:
+		return float64(val), true
+	case uint32:
+		return float64(val), true
+	case uint64:
 		return float64(val), true
 	default:
 		return 0, false
@@ -819,12 +872,20 @@ func evalBinary(op string, l, r any) (any, error) {
 			}
 		}
 	}
-	// 比较
+	// 比较 - E1 修复：类型安全的相等比较
 	switch op {
 	case "==":
-		return fmt.Sprintf("%v", l) == fmt.Sprintf("%v", r), nil
+		eq, err := isEqual(l, r)
+		if err != nil {
+			return nil, err
+		}
+		return eq, nil
 	case "!=":
-		return fmt.Sprintf("%v", l) != fmt.Sprintf("%v", r), nil
+		eq, err := isEqual(l, r)
+		if err != nil {
+			return nil, err
+		}
+		return !eq, nil
 	}
 	// 数字运算
 	lf, lok := toFloat(l)
@@ -859,4 +920,46 @@ func evalBinary(op string, l, r any) (any, error) {
 		return lf >= rf, nil
 	}
 	return nil, fmt.Errorf("未知运算符 %q", op)
+}
+
+// isEqual 类型安全地比较两个值是否相等（E1 修复）。
+// 数值类型归一化后比较，字符串只与字符串比较，不同类型返回 false。
+func isEqual(l, r any) (bool, error) {
+	// nil 比较
+	if l == nil && r == nil {
+		return true, nil
+	}
+	if l == nil || r == nil {
+		return false, nil
+	}
+
+	// 字符串比较：只与字符串比较
+	ls, lok := l.(string)
+	rs, rok := r.(string)
+	if lok && rok {
+		return ls == rs, nil
+	}
+	if lok != rok {
+		return false, nil // 字符串与非字符串不相等
+	}
+
+	// bool 比较
+	lb, lbok := l.(bool)
+	rb, rbok := r.(bool)
+	if lbok && rbok {
+		return lb == rb, nil
+	}
+	if lbok != rbok {
+		return false, nil
+	}
+
+	// 数值比较：归一化为 float64
+	lf, lfok := toFloat(l)
+	rf, rfok := toFloat(r)
+	if lfok && rfok {
+		return lf == rf, nil
+	}
+
+	// 其他类型使用 reflect.DeepEqual
+	return reflect.DeepEqual(l, r), nil
 }

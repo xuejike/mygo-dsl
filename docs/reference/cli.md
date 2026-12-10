@@ -13,12 +13,15 @@ mygo-dsl-preview [选项] [目录]
 | 参数 | 说明 | 状态 |
 | --- | --- | --- |
 | `<目录>` | 模板目录，缺省优先 `./ui`，否则当前目录 | ✅ |
-| `--size WxH` | 窗口尺寸，默认 `680x480` | ✅ |
+| `--size WxH` | 窗口尺寸，默认 `680x480`；截图模式下为内容区尺寸 | ✅ |
 | `--view <name>` | 初始视图名（模板 `name`） | ✅ |
-| `--theme <name>` | 主题选择 | 🚧 预留 |
-| `--mock <file>` | 示例值文件 | 🚧 预留 |
+| `--theme <light\|dark>` | 基础主题（模板自身 `theme` 优先） | ✅ |
+| `--mock <file>` | 示例值文件（JSON 对象：变量名 → 值） | ✅ |
+| `--capture <path>` | 渲染稳定后截图落盘 PNG（逻辑像素） | ✅ |
+| `--exit` | 截图完成后退出 | ✅ |
+| `--settle <ms>` | 截图前等待渲染稳定毫秒数，默认 500 | ✅ |
 | `--repeat <n>` | 列表 mock 行数 | 🚧 预留 |
-| `--components` | 列出已注册组件 | 🚧 预留 |
+| `--components` | 列出已注册组件 | ✅ |
 
 示例：
 
@@ -37,6 +40,7 @@ go install github.com/xuejike/mygo-dsl/cmd/mygo-dsl@latest
 ```
 mygo-dsl check <file.mgv...>    # 校验模板
 mygo-dsl components             # 列出已注册组件
+mygo-dsl inspect <file.mgv...>  # 导出模板树 JSON（静态分析用）
 ```
 
 ### check
@@ -65,3 +69,15 @@ mygo-dsl components
 #   @click
 # ...
 ```
+
+### inspect
+
+只做语法解析（不校验 ViewModel/组件注册，无需渲染环境），导出模板树 JSON 供静态分析工具消费。视图按名称字典序排列，输出确定。
+
+```bash
+mygo-dsl inspect [--out file.json] <file.mgv...>
+# 不指定 --out 时输出到 stdout
+```
+
+JSON schema（`version = 1`）与字段说明见 [inspect：模板树只读导出](/guide/inspect)。
+Go 侧对应 `dsl.Inspect(fsys, files)`，版本常量 `dsl.InspectSchemaVersion`。

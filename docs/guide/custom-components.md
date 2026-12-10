@@ -59,12 +59,17 @@ func init() {
 - 事件字段必须是**无参无返回值**的 `func()`；
 - 触发时恢复声明处的作用域（`v-for` 变量可用）。
 
-::: tip 事件异步分发
-事件触发时，参数求值（包括 `v-for` 变量）在主线程中完成，然后动作在**独立协程**中执行，避免阻塞 UI 主线程。这意味着：
+::: tip 事件异步分发与线程契约
+事件触发时，参数求值（包括 `v-for` 变量）在 **UI 线程**中完成，然后动作在**独立协程**中执行，避免阻塞 UI 主线程。动作完成（无论成功或出错）后自动请求 UI 重绘，宿主无需手动调用 `Window.Invalidate()`。
 
-- 动作中可以执行耗时操作（网络请求、数据库查询等），不会卡住界面
-- 如果动作需要更新 UI（修改 ViewModel 字段），宿主应通过 `Window.Update(func())` 回到主线程
-- 多个事件可以同时执行，互不阻塞
+**线程分工契约**：
+- **UI 线程**：渲染、作用域恢复、参数求值、状态提交、重绘
+- **动作协程**：数据处理（网络、IO、计算等）
+
+**状态修改规则**：
+- 动作中修改 UI 可见状态（ViewModel 字段）须经 `Window.Update(func())` 或 `mygo.RunOnMain(func())` 回到主线程
+- DSL 内置动作（如 `toggle`）在配置了 `WithWindow` 时自动通过主线程钩子提交
+- **禁止**在 UI 线程同步等待动作结果（会死锁）
 
 ```go
 func (vm *VM) SaveData() {
@@ -77,6 +82,18 @@ func (vm *VM) SaveData() {
     })
 }
 ```
+
+**接线主线程钩子**：生产环境推荐在加载时传入 `dsl.WithWindow(w)`：
+
+```go
+doc, err := dsl.Load(fsys, files,
+    dsl.WithHost(host),
+    dsl.WithViewModel("main", &vm),
+    dsl.WithWindow(w),  // 自动接线 RunOnMain 与 Invalidate
+)
+```
+
+测试或自定义宿主可使用函数式选项：`dsl.WithRunOnMain(fn)`、`dsl.WithRefresh(fn)`。
 :::
 
 ## 依赖注入

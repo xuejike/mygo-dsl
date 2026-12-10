@@ -2,6 +2,7 @@ package dsl
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"regexp"
@@ -111,18 +112,24 @@ func (c *Catalog) HasLocale(locale string) bool {
 
 // LoadLocales 从文件系统加载消息目录。
 // dir 是子目录路径，source 是源语言。
+// I2 修复：区分目录不存在和权限错误；放宽 BCP47 标签。
 func LoadLocales(fsys fs.FS, dir, source string) (*Catalog, error) {
 	catalog := NewCatalog(source)
 	
 	// 读取目录
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
-		// 目录不存在不报错，返回空目录
-		return catalog, nil
+		// I2 修复：区分目录不存在和权限错误
+		if errors.Is(err, fs.ErrNotExist) {
+			// 目录不存在不报错，返回空目录
+			return catalog, nil
+		}
+		// 其他错误（如权限错误）返回错误
+		return nil, fmt.Errorf("读取目录 %q 失败: %w", dir, err)
 	}
 	
-	// BCP 47 语言标签正则
-	bcp47Re := regexp.MustCompile(`^[a-z]{2,3}(-[A-Z][a-z]{3})?(-[A-Z]{2})?(-[a-zA-Z0-9]+)*$`)
+	// BCP 47 语言标签正则 - I2 修复：放宽限制，支持小写 region
+	bcp47Re := regexp.MustCompile(`^[a-z]{2,3}(-[A-Za-z]{3})?(-[A-Za-z]{2})?(-[a-zA-Z0-9]+)*$`)
 	
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -234,7 +241,7 @@ func (c *Catalog) Format(locale, key string, args ...any) string {
 	return formatMessage(msg.Value, args)
 }
 
-// formatMessage 格式化消息文本。
+// formatMessage 格式化消息文本（I1 修复：单次扫描替换避免二次替换）。
 func formatMessage(text string, args []any) string {
 	// 简单的占位符替换：{0}, {1}, ... 或 {name}
 	result := text
@@ -245,16 +252,40 @@ func formatMessage(text string, args []any) string {
 		// TODO: 完整的复数处理
 	}
 	
-	// 位置参数替换
+	// I1 修复：使用单次扫描替换，避免二次替换问题
+	// 构建参数映射
+	paramMap := make(map[string]string)
 	for i, arg := range args {
-		placeholder := fmt.Sprintf("{%d}", i)
-		result = strings.ReplaceAll(result, placeholder, formatArg(arg))
+		// 位置参数
+		paramMap[fmt.Sprintf("%d", i)] = formatArg(arg)
 	}
 	
-	// 命名参数替换（如果有）
-	// TODO: 根据 placeholders 声明进行替换
+	// 单次扫描替换所有占位符
+	var buf strings.Builder
+	buf.Grow(len(text))
+	i := 0
+	for i < len(text) {
+		if text[i] == '{' {
+			// 查找匹配的 }
+			j := strings.Index(text[i:], "}")
+			if j > 0 {
+				key := text[i+1 : i+j]
+				// 检查是否有格式说明（如 {0,number}）
+				if commaIdx := strings.Index(key, ","); commaIdx > 0 {
+					key = key[:commaIdx]
+				}
+				if val, ok := paramMap[key]; ok {
+					buf.WriteString(val)
+					i += j + 1
+					continue
+				}
+			}
+		}
+		buf.WriteByte(text[i])
+		i++
+	}
 	
-	return result
+	return buf.String()
 }
 
 // formatArg 格式化参数值。

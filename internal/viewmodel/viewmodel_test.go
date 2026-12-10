@@ -218,8 +218,8 @@ func TestAutoChangeNotification(t *testing.T) {
 
 	// 检查变更
 	changed := b.CheckChanges(boundFields)
-	if len(changed) != 1 || changed[0] != "onCapacityChanged" {
-		t.Errorf("期望调用 onCapacityChanged，得到 %v", changed)
+	if len(changed) != 1 || changed[0] != "capacity" {
+		t.Errorf("期望变化字段 capacity，得到 %v", changed)
 	}
 	if len(vm.changed) != 1 || vm.changed[0] != "capacity" {
 		t.Errorf("期望 vm.changed = [capacity]，得到 %v", vm.changed)

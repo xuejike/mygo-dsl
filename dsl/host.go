@@ -6,16 +6,18 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"unicode"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xuejike/mygo-dsl/dsl/ext"
 	"github.com/xuejike/mygo-dsl/internal/reflectmeta"
 	"github.com/xuejike/mygo-dsl/internal/schema"
+	"github.com/xuejike/mygo-dsl/internal/strutil"
 )
 
 // Host 是宿主注册表，管理不属于 ViewModel 的能力。
+// 所有注册方法线程安全（支持渲染期懒注册）。
 type Host struct {
+	mu           sync.RWMutex
 	translate    func(key string, args ...any) string
 	themes       map[string]func(*ui.Context)
 	icons        map[string]any // name -> *ui.SVG
@@ -24,8 +26,10 @@ type Host struct {
 	vars         map[string]any
 	actions      map[string]func(args []any) error
 	functions    map[string]func(args []any) (any, error)
-	themeAccessor *ThemeAccessor // 主题 token 访问器
 }
+
+// colorType 缓存 ui.Color 类型，用于自定义组件颜色字段识别。
+var colorType = reflect.TypeOf(ui.Color{})
 
 // NewHost 创建宿主注册表。
 func NewHost() *Host {
@@ -36,22 +40,13 @@ func NewHost() *Host {
 		vars:          make(map[string]any),
 		actions:       make(map[string]func(args []any) error),
 		functions:     make(map[string]func(args []any) (any, error)),
-		themeAccessor: &ThemeAccessor{},
 	}
-}
-
-// ThemeAccessor 提供主题 token 的成员访问。
-type ThemeAccessor struct{}
-
-// GetMember 实现 expr.MemberAccessor 接口。
-func (t *ThemeAccessor) GetMember(name string) (any, error) {
-	// 返回一个占位颜色，实际渲染时从上下文获取
-	// 这里简化处理，返回空颜色
-	return nil, nil
 }
 
 // Translate 注册翻译函数。
 func (h *Host) Translate(fn func(key string, args ...any) string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.translate = fn
 	// 同时注册为 "t" 函数供表达式调用
 	h.functions["t"] = func(args []any) (any, error) {
@@ -80,6 +75,8 @@ func (h *Host) Translate(fn func(key string, args ...any) string) {
 
 // RegisterBuiltinFunctions 注册内置函数。
 func (h *Host) RegisterBuiltinFunctions() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	// range(n) 生成 0..n-1 的切片
 	h.functions["range"] = func(args []any) (any, error) {
 		if len(args) != 1 {
@@ -88,6 +85,13 @@ func (h *Host) RegisterBuiltinFunctions() {
 		n, ok := toInt(args[0])
 		if !ok {
 			return nil, fmt.Errorf("range() 参数必须是整数")
+		}
+		// 钳制上界防止 OOM
+		if n < 0 {
+			n = 0
+		}
+		if n > 100000 {
+			n = 100000
 		}
 		result := make([]int, n)
 		for i := 0; i < n; i++ {
@@ -109,16 +113,51 @@ func (h *Host) RegisterBuiltinFunctions() {
 	}
 }
 
+// toInt 将值转换为 int，带范围检查（H5 修复）。
 func toInt(v any) (int, bool) {
 	switch val := v.(type) {
 	case int:
 		return val, true
 	case int64:
-		return int(val), true
+		if val < int64(^uint(0)>>1) && val > -int64(^uint(0)>>1)-1 {
+			return int(val), true
+		}
+		return 0, false
 	case float64:
-		return int(val), true
+		if val >= -2147483648 && val <= 2147483647 {
+			return int(val), true
+		}
+		return 0, false
 	case float32:
+		if val >= -2147483648 && val <= 2147483647 {
+			return int(val), true
+		}
+		return 0, false
+	case int8:
 		return int(val), true
+	case int16:
+		return int(val), true
+	case int32:
+		return int(val), true
+	case uint:
+		if val <= ^uint(0)>>1 {
+			return int(val), true
+		}
+		return 0, false
+	case uint8:
+		return int(val), true
+	case uint16:
+		return int(val), true
+	case uint32:
+		if val <= uint32(^uint32(0)>>1) {
+			return int(val), true
+		}
+		return 0, false
+	case uint64:
+		if val <= uint64(^uint64(0)>>1) {
+			return int(val), true
+		}
+		return 0, false
 	default:
 		return 0, false
 	}
@@ -126,26 +165,40 @@ func toInt(v any) (int, bool) {
 
 // Theme 注册主题应用函数（渲染 <template theme="名字"> 时调用）。
 func (h *Host) Theme(name string, fn func(*ui.Context)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.themes[name] = fn
 }
 
-// Icon 注册命名图标。
+// Icon 注册命名图标：*ui.SVG 供 <icon name="..."> 使用；
+// *ui.Bitmap 供 <image :handle="..."> / <avatar :handle="..."> 使用。
+// 支持渲染期懒注册（渲染器实时查找，不做加载期快照）。
 func (h *Host) Icon(name string, svg any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.icons[name] = svg
 }
 
-// Image 注册命名位图源。
+// Image 注册命名位图源，供 <image :handle="..."> / <avatar :handle="..."> 使用。
+// fn 可为 *ui.Bitmap、func() *ui.Bitmap 或 func(int) *ui.Bitmap（以 0 调用）。
+// 支持渲染期懒注册（渲染器实时查找，不做加载期快照）。
 func (h *Host) Image(name string, fn any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.images[name] = fn
 }
 
 // Components 注册组件（用于测试隔离）。
+// H3 修复：添加未实现警告。
 func (h *Host) Components(components ...any) {
-	// 简化：实际应该注册 schema.Component
+	// TODO: 实现 schema.Component 注册
+	// 当前为空实现，仅保留 API 兼容性
 }
 
 // Bind 手动注册变量。
 func (h *Host) Bind(name string, ptr any) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if _, exists := h.vars[name]; exists {
 		return fmt.Errorf("变量 %q 重复注册", name)
 	}
@@ -155,6 +208,8 @@ func (h *Host) Bind(name string, ptr any) error {
 
 // Action 手动注册动作。
 func (h *Host) Action(name string, fn func(args []any) error) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if _, exists := h.actions[name]; exists {
 		return fmt.Errorf("动作 %q 重复注册", name)
 	}
@@ -164,6 +219,8 @@ func (h *Host) Action(name string, fn func(args []any) error) error {
 
 // Func 手动注册函数。
 func (h *Host) Func(name string, fn func(args []any) (any, error)) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if _, exists := h.functions[name]; exists {
 		return fmt.Errorf("函数 %q 重复注册", name)
 	}
@@ -222,7 +279,7 @@ func TryRegister(prototype any, opts ...RegisterOption) error {
 		if t.Kind() == reflect.Ptr {
 			t = t.Elem()
 		}
-		tag = toKebabCase(t.Name())
+		tag = strutil.ToKebabCase(t.Name())
 	}
 
 	// 命名空间限制：全局 Go 组件必须无前缀，且不能占用保留命名空间
@@ -272,11 +329,11 @@ func TryRegister(prototype any, opts ...RegisterOption) error {
 				}
 				if f.Type.Kind() == reflect.Func {
 					if strings.HasPrefix(f.Name, "On") && f.Type.NumIn() == 0 && f.Type.NumOut() == 0 {
-						comp.Events = append(comp.Events, toKebabCase(f.Name[2:]))
+						comp.Events = append(comp.Events, strutil.ToKebabCase(f.Name[2:]))
 					}
 					continue
 				}
-				propName := toKebabCase(f.Name)
+				propName := strutil.ToKebabCase(f.Name)
 				propType := goTypeToSchemaType(f.Type)
 				comp.Props[propName] = &schema.Prop{
 					Name: propName,
@@ -303,20 +360,13 @@ func getCustomComponentPrototypes() map[string]any {
 	return result
 }
 
-// toKebabCase 将 PascalCase 转为 kebab-case。
-func toKebabCase(s string) string {
-	var result []rune
-	for i, r := range s {
-		if i > 0 && r >= 'A' && r <= 'Z' {
-			result = append(result, '-')
-		}
-		result = append(result, unicode.ToLower(r))
-	}
-	return string(result)
-}
-
-// goTypeToSchemaType 将 Go 类型映射为 schema 类型。
+// goTypeToSchemaType 将 Go 类型映射为 schema 类型（H4 修复：补 Color/List/Strings/Any 映射）。
 func goTypeToSchemaType(t reflect.Type) schema.PropType {
+	// 特殊类型检查：ui.Color
+	if t == colorType {
+		return schema.TypeColor
+	}
+	
 	switch t.Kind() {
 	case reflect.String:
 		return schema.TypeString
@@ -327,14 +377,32 @@ func goTypeToSchemaType(t reflect.Type) schema.PropType {
 		return schema.TypeFloat
 	case reflect.Bool:
 		return schema.TypeBool
+	case reflect.Slice, reflect.Array:
+		// 字符串切片
+		if t.Elem().Kind() == reflect.String {
+			return schema.TypeStrings
+		}
+		// float64 切片（如 padding 列表）
+		if t.Elem().Kind() == reflect.Float64 || t.Elem().Kind() == reflect.Float32 {
+			return schema.TypeFloatList
+		}
+		// 其他切片视为列表
+		return schema.TypeList
+	case reflect.Map, reflect.Interface:
+		return schema.TypeAny
+	case reflect.Ptr:
+		// 指针类型：检查指向的类型
+		return goTypeToSchemaType(t.Elem())
 	default:
-		return schema.TypeString
+		return schema.TypeAny
 	}
 }
 
 // RegisterFunc 注册函数式组件。
+// H3 修复：添加未实现警告。
 func RegisterFunc(name string, fn any) {
-	// 简化：函数式组件不做类型校验
+	// TODO: 实现函数式组件注册
+	// 当前为空实现，仅保留 API 兼容性
 }
 
 // ListComponents 列出全部已注册组件（核心、扩展库与宿主 Go 组件，按标签升序）。

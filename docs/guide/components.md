@@ -17,9 +17,14 @@ go generate ./...
 
 **工作流程**：
 1. mygo 升级后，运行 `go generate` 触发代码生成器
-2. 生成器扫描 mygo `ui` 包的公开 API（构造函数、链式属性方法、On* 事件方法）
+2. 生成器扫描 mygo `ui` 包的公开 API（构造函数、Element 链式属性方法、On* 事件方法）
 3. 自动生成/增量补全 `ext.Spec` 声明到 `internal/mygoui/generated_specs.go`
 4. 手写 Spec 优先：生成器仅补全缺失组件/属性，不覆盖手写内容
+
+**生成器识别规则**：
+- **构造函数**：`func Xxx(c *Context, ...) Element` → 组件标签 `xxx`（kebab-case）
+- **属性方法**：`func (Element) Xxx(v T) Element` → 属性 `xxx`
+- **事件方法**：`func (Element) OnXxx(fn func())` → 事件 `xxx`
 
 **反射兜底**：
 - Spec 未声明的属性，若底层 `ui.Element` 支持对应方法，会通过反射自动透传
@@ -162,6 +167,38 @@ SVG 图标。
 
 事件：`@click`。
 
+### split-button
+
+分割按钮，包含主按钮和下拉菜单箭头。
+
+```vue
+<split-button label="保存" @click="save">
+  <menu-item>另存为...</menu-item>
+  <menu-item>保存副本</menu-item>
+  <menu-separator />
+  <menu-item>导出</menu-item>
+</split-button>
+```
+
+| 属性 | 类型 | 说明 |
+| --- | --- | --- |
+| `label` | string | 主按钮文字 |
+
+事件：`@click`（主按钮）、`@select`（菜单项选择，参数为选中项文字）。
+
+### primary-split-button
+
+主要分割按钮，外观与 `primary-button` 一致。
+
+```vue
+<primary-split-button label="发布" @click="publish">
+  <menu-item>发布为草稿</menu-item>
+  <menu-item>定时发布</menu-item>
+</primary-split-button>
+```
+
+属性与事件同 `split-button`。
+
 ### switch
 
 开关，`v-model` 绑定 `bool` 字段。
@@ -278,6 +315,123 @@ type FilesVM struct {
 func (vm *FilesVM) FileName(i int) string { return vm.Files[i] }
 func (vm *FilesVM) Open()                 { /* @submit */ }
 ```
+
+## 选择组件
+
+### checkbox-state
+
+三态复选框，`v-model` 绑定 `int` 字段：0=未选中，1=选中，2=混合态。
+
+```vue
+<checkbox-state v-model="selectAll" label="全选" @change="toggleAll" />
+```
+
+| 属性 | 类型 | 说明 |
+| --- | --- | --- |
+| `v-model` | int 字段 | 0=CheckOff, 1=CheckOn, 2=CheckMixed |
+| `label` | string | 复选框旁文字 |
+
+事件：`@change`。
+
+### radio / radio-group
+
+单选按钮与单选按钮组。
+
+```vue
+<radio-group>
+  <radio v-model="color" value="red" label="红色" />
+  <radio v-model="color" value="green" label="绿色" />
+  <radio v-model="color" value="blue" label="蓝色" />
+</radio-group>
+```
+
+| 属性 | 类型 | 说明 |
+| --- | --- | --- |
+| `v-model` | string 字段 | 当前选中的值 |
+| `value` | string | 该选项的值 |
+| `label` | string | 选项旁文字 |
+
+事件：`@change`。
+
+## 导航组件
+
+### back-button / forward-button
+
+后退/前进导航按钮，需要 ViewModel 中提供 `ui.Router` 字段。
+
+```vue
+<row gap="8">
+  <back-button router="router" />
+  <forward-button router="router" />
+</row>
+```
+
+| 属性 | 类型 | 说明 |
+| --- | --- | --- |
+| `router` | string | ViewModel 中 `ui.Router` 字段名 |
+
+## 数据组件
+
+### outline
+
+大纲树，用于显示树形结构数据（如文件浏览器）。
+
+```vue
+<outline :roots="fileTree" children-fn="getChildren" state="outlineState">
+  <row gap="8">
+    <icon :src="item.Icon" />
+    <text>{{ item.Name }}</text>
+  </row>
+</outline>
+```
+
+| 属性 | 类型 | 说明 |
+| --- | --- | --- |
+| `:roots` | list | 根节点数据数组 |
+| `children-fn` | string | ViewModel 中 `func(any) []any` 字段名，获取子节点 |
+| `state` | string | ViewModel 中 `ui.OutlineState[any]` 字段名 |
+
+作用域变量：`item`（当前节点）。
+
+### outline-table
+
+大纲表格，树形数据的表格形式显示。
+
+```vue
+<outline-table :roots="fileTree" children-fn="getChildren">
+  <column-def id="name" width="200">名称</column-def>
+  <column-def id="size" width="100">大小</column-def>
+  <cell>
+    <text v-if="col == 0">{{ item.Name }}</text>
+    <text v-if="col == 1">{{ item.Size }}</text>
+  </cell>
+</outline-table>
+```
+
+属性同 `outline`，另需 `<column-def>` 定义列，`<cell>` 定义单元格内容。作用域变量：`item`（当前节点）、`col`（列索引）。
+
+## 通知组件
+
+### toast
+
+Toast 通知，通过 Context 方法显示临时消息。
+
+```vue
+<toast v-if="showSuccess" message="保存成功" type="success" />
+<toast v-if="showError" message="保存失败" type="error" timeout="5000" />
+<toast v-if="showAction" message="已删除" type="info" action="撤销" @action="undo" />
+```
+
+| 属性 | 类型 | 说明 |
+| --- | --- | --- |
+| `message` | string | 消息内容 |
+| `title` | string | 标题（优先于 message） |
+| `description` | string | 描述文字 |
+| `type` | string | 类型：`error` / `success` / `info` / `warning` |
+| `timeout` | int | 超时时间（毫秒），默认 4000 |
+| `action` | string | 操作按钮文字 |
+
+事件：`@action`（点击操作按钮）、`@close`（通知关闭）。
 
 ## 自定义组件
 

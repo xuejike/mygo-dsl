@@ -1,6 +1,7 @@
 package dsl
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/xuejike/mygo-dsl/dsl/ext"
 	"github.com/xuejike/mygo-dsl/internal/assets"
@@ -43,6 +45,11 @@ type loadConfig struct {
 	catalog       *Catalog // 自定义消息目录
 	// 警告收集
 	warnings      []string // 加载过程中的警告（如未知属性）
+	// 主线程钩子（D1）
+	runOnMain     func(fn func()) // 同步提交到 UI 线程；nil 时原地执行
+	refresh       func()          // 线程安全请求重绘；nil 时忽略
+	// L7: 模板内组件编译缓存
+	templateCompCache map[string]*render.Node // 组件名 -> 编译后的模板根节点
 }
 
 // WithHost 设置宿主注册表。
@@ -151,6 +158,38 @@ func WithCatalog(catalog *Catalog) LoadOption {
 	}
 }
 
+// WithRunOnMain 注入同步提交到 UI 线程执行的钩子函数。
+// 用于 DSL 自有状态写回（如内置 toggle）的线程安全提交。
+// nil 时原地执行（无头/测试退化）。后应用者覆盖先应用者。
+func WithRunOnMain(fn func(func())) LoadOption {
+	return func(c *loadConfig) {
+		c.runOnMain = fn
+	}
+}
+
+// WithRefresh 注入线程安全请求 UI 重绘的钩子函数。
+// 动作协程结束（含出错）后调用，宿主无需手动刷新。
+// nil 时静默忽略。典型实现为 mygo.Window.Invalidate。
+// 后应用者覆盖先应用者。
+func WithRefresh(fn func()) LoadOption {
+	return func(c *loadConfig) {
+		c.refresh = fn
+	}
+}
+
+// WithWindow 一键接线主线程钩子：RunOnMain 接为 mygo.RunOnMain，
+// Refresh 接为 w.Invalidate。生产环境推荐使用此选项。
+// 等价于同时调用 WithRunOnMain(mygo.RunOnMain) 和 WithRefresh(w.Invalidate)。
+// L8 修复：nil 窗口防御，避免 panic。
+func WithWindow(w *mygo.Window) LoadOption {
+	return func(c *loadConfig) {
+		c.runOnMain = mygo.RunOnMain
+		if w != nil {
+			c.refresh = w.Invalidate
+		}
+	}
+}
+
 // Document 是已加载的 DSL 文档。
 type Document struct {
 	views      map[string]*render.View
@@ -160,6 +199,11 @@ type Document struct {
 	components map[string]*parsedComponent // 模板内组件
 	catalog    *Catalog                    // 消息目录
 	Warnings   []string                    // 加载过程中的警告（如未知属性）
+
+	// 动画状态：防止动画期间重复触发测量和调整
+	animatingViews map[string]bool
+	// L2 修复：动画取消标记
+	animCancelFlags map[string]*bool
 }
 
 // parsedComponent 是已解析的模板内组件。
@@ -175,9 +219,10 @@ type parsedComponent struct {
 // Load 解析并校验 .mgv 文件，返回可渲染的文档。
 func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 	cfg := &loadConfig{
-		maxDepth:      16,
-		maxNodes:      5000,
-		maxComponents: 64,
+		maxDepth:          16,
+		maxNodes:          5000,
+		maxComponents:     64,
+		templateCompCache: make(map[string]*render.Node), // L7: 初始化缓存
 	}
 	for _, o := range opts {
 		o(cfg)
@@ -288,7 +333,12 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		// 编译组件模板（使用 compileTemplateCompRoot 来标识在组件模板内部）
 		var compRoot *render.Node
 		if c.Root != nil {
-			compRoot = compileTemplateCompRoot(c.Root, compRegistry, assetMgr, cfg, parsedComps, usedComps)
+			var cerrs []error
+			compRoot, cerrs = compileTemplateCompRoot(c.Root, compRegistry, assetMgr, cfg, parsedComps, usedComps)
+			if len(cerrs) > 0 {
+				errs = append(errs, cerrs...)
+				continue
+			}
 		}
 
 		// 提取 prop 名字列表
@@ -317,10 +367,10 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		views[name] = v
 	}
 
-	// 检查未使用的组件（警告）
+	// L5 修复：未使用组件计为错误（与注释对齐）
 	for name, comp := range parsedComps {
 		if !usedComps[name] {
-			errs = append(errs, fmt.Errorf("%s: 警告：组件 %q 已声明但未使用", comp.Pos, name))
+			errs = append(errs, fmt.Errorf("%s: 组件 %q 已声明但未使用", comp.Pos, name))
 		}
 	}
 
@@ -365,7 +415,7 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		vmByView[viewName] = b
 		// 创建组合 resolver：先查 ViewModel，再查 Host
 		if cfg.host != nil {
-			resolvers[viewName] = &compositeResolver{vm: b, host: cfg.host}
+			resolvers[viewName] = &compositeResolver{vm: b, host: cfg.host, runOnMain: cfg.runOnMain}
 		} else {
 			resolvers[viewName] = b
 		}
@@ -420,12 +470,17 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 	}
 
 	// 选择默认 resolver
+	// L3 修复：按视图名排序选择，确保确定性
 	var defaultResolution render.Resolver
 	if len(resolvers) > 0 {
-		for _, r := range resolvers {
-			defaultResolution = r
-			break
+		// 按视图名排序
+		viewNames := make([]string, 0, len(resolvers))
+		for name := range resolvers {
+			viewNames = append(viewNames, name)
 		}
+		sort.Strings(viewNames)
+		// 选择第一个（按字母顺序）
+		defaultResolution = resolvers[viewNames[0]]
 	} else {
 		defaultResolution = viewmodel.NewMockResolver()
 	}
@@ -451,10 +506,36 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		Images: make(map[string]func(int) *ui.Bitmap),
 	}
 	if cfg.host != nil {
+		cfg.host.mu.RLock()
 		for name, svg := range cfg.host.icons {
 			if s, ok := svg.(*ui.SVG); ok {
 				hostAccess.Icons[name] = s
 			}
+		}
+		cfg.host.mu.RUnlock()
+		// 位图 handle 实时查找：闭包直读宿主注册表，
+		// 支持宿主在渲染期懒注册（如启动器按需提取应用图标）。
+		// 使用读锁保证与并发注册的线程安全。
+		h := cfg.host
+		hostAccess.Bitmap = func(name string) *ui.Bitmap {
+			h.mu.RLock()
+			defer h.mu.RUnlock()
+			if v, ok := h.icons[name]; ok {
+				if b, ok := v.(*ui.Bitmap); ok {
+					return b
+				}
+			}
+			if v, ok := h.images[name]; ok {
+				switch f := v.(type) {
+				case *ui.Bitmap:
+					return f
+				case func() *ui.Bitmap:
+					return f()
+				case func(int) *ui.Bitmap:
+					return f(0)
+				}
+			}
+			return nil
 		}
 		// 宿主翻译函数
 		if cfg.host.translate != nil {
@@ -471,6 +552,9 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 	if catalog != nil {
 		hostAccess.Catalog = catalog
 	}
+	// 主线程钩子（D1）：透传 LoadOption 配置到渲染器
+	hostAccess.RunOnMain = cfg.runOnMain
+	hostAccess.Refresh = cfg.refresh
 
 	// 获取自定义组件原型
 	customComps := getCustomComponentPrototypes()
@@ -500,13 +584,15 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 	}
 
 	return &Document{
-		views:      views,
-		shortcuts:  shortcuts,
-		renderer:   renderer,
-		vmBindings: vmBindings,
-		components: parsedComps,
-		catalog:    catalog,
-		Warnings:   cfg.warnings,
+		views:          views,
+		shortcuts:       shortcuts,
+		renderer:        renderer,
+		vmBindings:      vmBindings,
+		components:      parsedComps,
+		catalog:         catalog,
+		Warnings:        cfg.warnings,
+		animatingViews:  make(map[string]bool),
+		animCancelFlags: make(map[string]*bool),
 	}, nil
 }
 
@@ -543,6 +629,142 @@ func (d *Document) Find(view, id string) (*Handle, bool) {
 	return d.renderer.Find(view, id)
 }
 
+// ContentSize 返回视图内容测量尺寸（上一帧布局结果）。
+// 仅当视图声明了 auto-height 时有意义。
+func (d *Document) ContentSize(view string) (width, height float32, ok bool) {
+	return d.renderer.ContentSize(view)
+}
+
+// NeedsAutoHeight 返回视图是否声明了 auto-height。
+func (d *Document) NeedsAutoHeight(view string) bool {
+	return d.renderer.ViewAutoHeight(view)
+}
+
+// FitWindow 根据内容测量值自动调整窗口高度。
+// 在窗口 Content 回调中、doc.Render() 之后调用。
+// 窗口处于最大化/全屏状态时跳过调整。
+func (d *Document) FitWindow(w *mygo.Window, view string) {
+	if !d.NeedsAutoHeight(view) {
+		return
+	}
+	_, h, ok := d.ContentSize(view)
+	if !ok || h <= 0 {
+		return
+	}
+	if w.IsMaximized() || w.IsFullScreen() {
+		return
+	}
+	cw, ch := w.ContentSize()
+	newH := int(h)
+	if abs(newH-ch) > 1 { // 阈值 1px，避免浮点抖动
+		w.SetContentSize(cw, newH)
+	}
+}
+
+// FitWindowAnimated 带动画过渡的窗口高度自适应。
+// duration 为动画时长，ease 为缓动函数（nil 时使用默认 ease-out）。
+// 在窗口 Content 回调中、doc.Render() 之后调用。
+// 动画期间会跳过测量和调整，避免反复触发。
+func (d *Document) FitWindowAnimated(w *mygo.Window, view string, duration time.Duration) {
+	if !d.NeedsAutoHeight(view) {
+		return
+	}
+	// 动画进行中，跳过本次测量和调整
+	if d.animatingViews[view] {
+		return
+	}
+	_, h, ok := d.ContentSize(view)
+	if !ok || h <= 0 {
+		return
+	}
+	if w.IsMaximized() || w.IsFullScreen() {
+		return
+	}
+	cw, ch := w.ContentSize()
+	newH := int(h)
+	if abs(newH-ch) <= 1 { // 阈值 1px，避免浮点抖动
+		return
+	}
+	// 标记动画进行中
+	d.animatingViews[view] = true
+	// L2 修复：创建取消标记
+	cancelled := new(bool)
+	d.animCancelFlags[view] = cancelled
+	// 使用 mygo 的动画系统进行平滑过渡
+	animateWindowSize(w, cw, ch, cw, newH, duration, cancelled, func() {
+		// 动画完成后清除标记
+		delete(d.animatingViews, view)
+		delete(d.animCancelFlags, view)
+	})
+}
+
+// CancelAnimations 取消指定视图的所有动画。
+// L2 修复：窗口销毁时调用，防止动画协程永久卡住。
+func (d *Document) CancelAnimations(view string) {
+	if flag, ok := d.animCancelFlags[view]; ok {
+		*flag = true
+	}
+	delete(d.animatingViews, view)
+	delete(d.animCancelFlags, view)
+}
+
+// animateWindowSize 使用动画过渡窗口尺寸变化。
+// 通过逐帧调用 SetContentSize 实现平滑过渡。
+// L2 修复：添加取消机制，窗口销毁时停止动画。
+func animateWindowSize(w *mygo.Window, fromW, fromH, toW, toH int, duration time.Duration, cancelled *bool, onComplete func()) {
+	if duration <= 0 {
+		w.SetContentSize(toW, toH)
+		if onComplete != nil {
+			onComplete()
+		}
+		return
+	}
+
+	const fps = 60
+	frameDuration := time.Second / fps
+	totalFrames := int(duration / frameDuration)
+	if totalFrames <= 0 {
+		totalFrames = 1
+	}
+
+	frame := 0
+	var tick func()
+	tick = func() {
+		// L2 修复：检查取消标记
+		if cancelled != nil && *cancelled {
+			return
+		}
+		frame++
+		if frame >= totalFrames {
+			w.SetContentSize(toW, toH)
+			if onComplete != nil {
+				onComplete()
+			}
+			return
+		}
+		// ease-out quad: t * (2 - t)（修正注释：非 cubic）
+		t := float64(frame) / float64(totalFrames)
+		ease := t * (2 - t)
+		curW := int(float64(fromW) + (float64(toW)-float64(fromW))*ease)
+		curH := int(float64(fromH) + (float64(toH)-float64(fromH))*ease)
+		w.SetContentSize(curW, curH)
+		// 异步调度下一帧
+		go func() {
+			time.Sleep(frameDuration)
+			w.Update(tick)
+		}()
+	}
+	w.Update(tick)
+}
+
+// abs 返回整数的绝对值。
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
 // checkChanges 对比所有 ViewModel 绑定的快照，触发变更回调。
 func (d *Document) checkChanges() {
 	for _, b := range d.vmBindings {
@@ -560,8 +782,9 @@ func (d *Document) checkChanges() {
 func compileTemplate(tpl *parser.Template, reg *schema.Registry, am *assets.Manager, cfg *loadConfig, comps map[string]*parsedComponent, usedComps map[string]bool) (*render.View, []error) {
 	var errs []error
 	view := &render.View{
-		Name:  tpl.Name,
-		Theme: tpl.Theme,
+		Name:       tpl.Name,
+		Theme:      tpl.Theme,
+		AutoHeight: tpl.AutoHeight,
 	}
 	if tpl.Root != nil {
 		root, rerrs := compileNode(tpl.Root, reg, am, cfg, nil, comps, usedComps)
@@ -628,7 +851,19 @@ func compileNodeWithDepth(n *parser.Node, reg *schema.Registry, am *assets.Manag
 	// 如果是模板内组件，设置模板信息
 	if templateComp != nil {
 		rn.IsTemplateComp = true
-		rn.TemplateRoot = compileTemplateCompRoot(templateComp.Root, reg, am, cfg, templateComps, usedComps)
+		// L7: 使用缓存避免重复编译
+		var tRoot *render.Node
+		var terrs []error
+		if cached, ok := cfg.templateCompCache[templateComp.Name]; ok {
+			tRoot = cached
+		} else {
+			tRoot, terrs = compileTemplateCompRoot(templateComp.Root, reg, am, cfg, templateComps, usedComps)
+			cfg.templateCompCache[templateComp.Name] = tRoot
+		}
+		if len(terrs) > 0 {
+			errs = append(errs, terrs...)
+		}
+		rn.TemplateRoot = tRoot
 		rn.TemplateProps = make(map[string]expr.Expr)
 		rn.TemplateEmits = make(map[string]string)
 	}
@@ -876,6 +1111,17 @@ func compileAttr(a *parser.Attr, comp *schema.Component, am *assets.Manager, pos
 	case a.IsEvent:
 		ra.IsEvent = true
 		ra.EventAction = a.Value
+		// 预编译动作名与参数表达式（D5）：加载期一次性解析编译，触发路径零解析零编译
+		name, argStrs := render.ParseActionCall(a.Value)
+		ra.EventName = name
+		for _, argStr := range argStrs {
+			e, err := expr.Compile(argStr)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: 事件 %s 参数表达式 %q: %w", a.Pos, a.Name, argStr, err))
+			} else {
+				ra.EventArgExprs = append(ra.EventArgExprs, e)
+			}
+		}
 	default:
 		ra.Value = a.Value
 		if comp != nil {
@@ -911,12 +1157,13 @@ func hasEvent(events []string, name string) bool {
 }
 
 // compileTemplateCompRoot 编译模板内组件的模板根节点。
-func compileTemplateCompRoot(n *parser.Node, reg *schema.Registry, am *assets.Manager, cfg *loadConfig, templateComps map[string]*parsedComponent, usedComps map[string]bool) *render.Node {
+// L1 修复：返回错误而不是吞掉。
+func compileTemplateCompRoot(n *parser.Node, reg *schema.Registry, am *assets.Manager, cfg *loadConfig, templateComps map[string]*parsedComponent, usedComps map[string]bool) (*render.Node, []error) {
 	if n == nil {
-		return nil
+		return nil, nil
 	}
-	rn, _ := compileNodeWithDepth(n, reg, am, cfg, nil, templateComps, usedComps, 0, true)
-	return rn
+	rn, errs := compileNodeWithDepth(n, reg, am, cfg, nil, templateComps, usedComps, 0, true)
+	return rn, errs
 }
 
 // constExpr 是常量表达式。
@@ -1132,12 +1379,6 @@ var excludedComponents = map[string]string{
 	"video":              "需要 Go 平台对象，不由 DSL 提供",
 	"themed":             "主题相关组件由扩展库提供",
 	"overlay":            "浮层组件请使用 popover 或 modal",
-	"back-button":        "导航按钮请使用 breadcrumbs 或自定义组件",
-	"forward-button":     "导航按钮请使用 breadcrumbs 或自定义组件",
-	"checkbox-state":     "请使用 checkbox 或 toggle",
-	"radio-group":        "请使用 segmented 或 select",
-	"split-button":       "请使用 menu-button 或 popover-menu-button",
-	"primary-split-button": "请使用 primary-button 配合 menu-button",
 }
 
 // excludedMygoMissing 是 mygo 本身没有的组件
@@ -1384,6 +1625,16 @@ func compileShortcut(s *parser.Shortcut) ([]*render.Shortcut, []error) {
 		}
 		rs.WhenExpr = e
 	}
+	// 预编译动作名与参数表达式（D5）
+	name, argStrs := render.ParseActionCall(s.Action)
+	rs.ActionName = name
+	for _, argStr := range argStrs {
+		e, err := expr.Compile(argStr)
+		if err != nil {
+			return nil, []error{fmt.Errorf("%s: shortcuts 动作参数表达式 %q: %w", s.Pos, argStr, err)}
+		}
+		rs.ActionArgExprs = append(rs.ActionArgExprs, e)
+	}
 	return []*render.Shortcut{rs}, nil
 }
 
@@ -1425,21 +1676,23 @@ func fullTag(ns, tag string) string {
 	return ns + ":" + tag
 }
 
+// L8 修复：使用 errors.Join 保留错误链，支持 errors.Is/As
 func joinErrors(errs []error) error {
+	if len(errs) == 0 {
+		return nil
+	}
 	if len(errs) == 1 {
 		return errs[0]
 	}
-	msg := "多个错误:\n"
-	for _, e := range errs {
-		msg += "  - " + e.Error() + "\n"
-	}
-	return fmt.Errorf("%s", msg)
+	// 使用标准库 errors.Join 保留错误链
+	return errors.Join(errs...)
 }
 
 // compositeResolver 组合 ViewModel 和 Host 的 resolver。
 type compositeResolver struct {
-	vm   *viewmodel.Binding
-	host *Host
+	vm        *viewmodel.Binding
+	host      *Host
+	runOnMain func(func()) // 主线程钩子，Load 期注入；nil 时原地执行（D3）
 }
 
 func (c *compositeResolver) GetVar(name string) (any, bool) {
@@ -1448,7 +1701,10 @@ func (c *compositeResolver) GetVar(name string) (any, bool) {
 		return val, true
 	}
 	// 再查 Host 变量
-	if val, ok := c.host.vars[name]; ok {
+	c.host.mu.RLock()
+	val, ok := c.host.vars[name]
+	c.host.mu.RUnlock()
+	if ok {
 		return val, true
 	}
 	return nil, false
@@ -1477,27 +1733,37 @@ func (c *compositeResolver) CallFunc(name string, args []any) (any, error) {
 		return callMethod(fn.Method, args)
 	}
 	// 再查 Host 函数
-	if fn, ok := c.host.functions[name]; ok {
+	c.host.mu.RLock()
+	fn, ok := c.host.functions[name]
+	c.host.mu.RUnlock()
+	if ok {
 		return fn(args)
 	}
 	return c.vm.CallFunc(name, args)
 }
 
 func (c *compositeResolver) CallAction(name string, args []any) error {
-	// 特殊处理 toggle 动作
+	// 特殊处理 toggle 动作：读改写整体经 RunOnMain 提交到 UI 线程（D3）
 	if name == "toggle" && len(args) == 1 {
 		fieldName, ok := args[0].(string)
 		if !ok {
 			return fmt.Errorf("toggle() 参数必须是字符串")
 		}
-		if field, ok := c.vm.Fields[fieldName]; ok {
-			if field.Type.Kind() == reflect.Bool {
-				current := field.Value.Bool()
-				field.Value.SetBool(!current)
-				return nil
-			}
+		field, ok := c.vm.Fields[fieldName]
+		if !ok || field.Type.Kind() != reflect.Bool {
+			return fmt.Errorf("toggle() 目标字段 %q 不存在或不是布尔类型", fieldName)
 		}
-		return fmt.Errorf("toggle() 目标字段 %q 不存在或不是布尔类型", fieldName)
+		// 读改写整体提交到 UI 线程；钩子为 nil 时原地执行（无头/测试退化）
+		doToggle := func() {
+			current := field.Value.Bool()
+			field.Value.SetBool(!current)
+		}
+		if c.runOnMain != nil {
+			c.runOnMain(doToggle)
+		} else {
+			doToggle()
+		}
+		return nil
 	}
 	
 	// 先查 ViewModel
@@ -1506,7 +1772,10 @@ func (c *compositeResolver) CallAction(name string, args []any) error {
 		return err
 	}
 	// 再查 Host 动作
-	if fn, ok := c.host.actions[name]; ok {
+	c.host.mu.RLock()
+	fn, ok := c.host.actions[name]
+	c.host.mu.RUnlock()
+	if ok {
 		return fn(args)
 	}
 	return c.vm.CallAction(name, args)
@@ -1520,23 +1789,45 @@ func (c *compositeResolver) SetField(name string, val any) error {
 var errorType = reflect.TypeOf((*error)(nil)).Elem()
 
 func callMethod(method reflect.Value, args []any) (any, error) {
-	var in []reflect.Value
+	mt := method.Type()
+	
+	// L6 修复：参数个数校验
+	numIn := mt.NumIn()
+	isVariadic := mt.IsVariadic()
+	if !isVariadic && len(args) != numIn {
+		return nil, fmt.Errorf("参数个数不匹配：期望 %d 个，得到 %d 个", numIn, len(args))
+	}
+	if isVariadic && len(args) < numIn-1 {
+		return nil, fmt.Errorf("参数个数不足：至少需要 %d 个", numIn-1)
+	}
+	
+	// 构造参数列表（即使为空也需要非 nil 切片）
+	in := make([]reflect.Value, len(args))
 	if len(args) > 0 {
-		mt := method.Type()
-		in = make([]reflect.Value, len(args))
 		for i, a := range args {
+			// 确定参数类型
+			var paramType reflect.Type
+			if isVariadic && i >= numIn-1 {
+				// 变参部分：取最后一个参数的元素类型
+				paramType = mt.In(numIn - 1).Elem()
+			} else if i < numIn {
+				paramType = mt.In(i)
+			} else {
+				return nil, fmt.Errorf("参数过多：期望最多 %d 个", numIn)
+			}
+			
 			if a == nil {
-				in[i] = reflect.Zero(mt.In(i))
+				in[i] = reflect.Zero(paramType)
 				continue
 			}
 			av := reflect.ValueOf(a)
 			// 表达式算术返回 float64，按参数类型做整数收窄，避免反射 Call panic
-			if av.Type() != mt.In(i) && av.Kind() == reflect.Float64 {
-				switch mt.In(i).Kind() {
+			if av.Type() != paramType && av.Kind() == reflect.Float64 {
+				switch paramType.Kind() {
 				case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-					av = reflect.ValueOf(int64(a.(float64))).Convert(mt.In(i))
+					av = reflect.ValueOf(int64(a.(float64))).Convert(paramType)
 				case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-					av = reflect.ValueOf(uint64(a.(float64))).Convert(mt.In(i))
+					av = reflect.ValueOf(uint64(a.(float64))).Convert(paramType)
 				case reflect.Float32:
 					av = reflect.ValueOf(float32(a.(float64)))
 				}
@@ -1550,8 +1841,14 @@ func callMethod(method reflect.Value, args []any) (any, error) {
 	}
 	// 检查最后一个返回值是否为 error
 	last := out[len(out)-1]
-	if last.Type().Implements(errorType) && !last.IsNil() {
-		return nil, last.Interface().(error)
+	// L6 修复：使用类型断言而不是 IsNil()，避免对非指针类型 panic
+	if last.Type().Implements(errorType) {
+		if err, ok := last.Interface().(error); ok && err != nil {
+			return nil, err
+		}
+	}
+	if len(out) > 1 {
+		return out[0].Interface(), nil
 	}
 	return out[0].Interface(), nil
 }
