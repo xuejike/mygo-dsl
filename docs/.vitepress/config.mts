@@ -15,6 +15,7 @@ export default defineConfig({
       { text: '参考', link: '/reference/api', activeMatch: '/reference/' },
       { text: 'Agent Skill', link: '/skill' },
       { text: 'mygo', link: 'https://github.com/egoist/mygo' },
+      { text: 'onevra 扩展库', link: 'https://xuejike.github.io/mygo-dsl-onevra/' },
       { text: 'GitHub', link: 'https://github.com/xuejike/mygo-dsl' }
     ],
 
