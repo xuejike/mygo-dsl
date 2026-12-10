@@ -1,0 +1,581 @@
+<template name="showcase">
+  <row fill gap="0">
+    <!-- 侧边栏 -->
+    <column v-if="sidebarOpen" width="240" background="#f5f5f5" padding="16" gap="12">
+      <text bold font-size="18">导航菜单</text>
+      <divider />
+      
+      <!-- 树形导航 -->
+      <text bold font-size="14">文件浏览器</text>
+      <tree :items="treeData" />
+      
+      <divider />
+      
+      <!-- 大纲导航 -->
+      <text bold font-size="14">大纲</text>
+      <outline>
+        <text>快速开始</text>
+        <text>布局组件</text>
+        <text>交互组件</text>
+        <text>数据展示</text>
+        <text>表单组件</text>
+      </outline>
+      
+      <divider />
+      
+      <!-- 面包屑 -->
+      <text bold font-size="14">面包屑</text>
+      <breadcrumbs>
+        <text>首页</text>
+        <text>组件</text>
+        <text>展示</text>
+      </breadcrumbs>
+    </column>
+    
+    <!-- 主内容区 -->
+    <column fill padding="24" gap="20">
+      <!-- 顶部工具栏 -->
+      <row gap="12" align="center">
+        <button variant="ghost" @click="toggleSidebar">
+          <icon name="menu" size="20" />
+        </button>
+        <text bold font-size="24" grow="1">{{ title }}</text>
+        <badge :label="count" variant="primary" />
+        <button variant="outline" @click="openModal">打开弹窗</button>
+        <button variant="primary" @click="openDialog">打开对话框</button>
+      </row>
+      
+      <divider />
+      
+      <!-- 滚动区域 -->
+      <scroll fill padding="0 8">
+        <column gap="24">
+          
+          <!-- 基础信息卡片 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">基础信息</text>
+            <row gap="16">
+              <column grow="1" gap="8">
+                <text color="#666">标题</text>
+                <text>{{ title }}</text>
+              </column>
+              <column grow="1" gap="8">
+                <text color="#666">计数</text>
+                <row gap="8" align="center">
+                  <button variant="outline" @click="decrement">-</button>
+                  <text bold font-size="18">{{ count }}</text>
+                  <button variant="outline" @click="increment">+</button>
+                  <button variant="ghost" @click="reset">重置</button>
+                </row>
+              </column>
+              <column grow="1" gap="8">
+                <text color="#666">价格</text>
+                <text>{{ formatPrice(price) }}</text>
+              </column>
+              <column grow="1" gap="8">
+                <text color="#666">状态</text>
+                <row gap="8" align="center">
+                  <switch v-model="isActive" />
+                  <text :color="isActive ? 'green' : 'gray'">
+                    {{ isActive ? '激活' : '未激活' }}
+                  </text>
+                </row>
+              </column>
+            </row>
+            <row gap="8">
+              <text color="#666">描述:</text>
+              <text>{{ description }}</text>
+            </row>
+          </column>
+          
+          <!-- 布局组件展示 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">布局组件</text>
+            
+            <!-- Grid 布局 -->
+            <text color="#666">Grid 布局</text>
+            <grid columns="3" gap="8">
+              <column background="#e3f2fd" padding="12" radius="4">
+                <text>格子 1</text>
+              </column>
+              <column background="#f3e5f5" padding="12" radius="4">
+                <text>格子 2</text>
+              </column>
+              <column background="#e8f5e9" padding="12" radius="4">
+                <text>格子 3</text>
+              </column>
+              <column background="#fff3e0" padding="12" radius="4">
+                <text>格子 4</text>
+              </column>
+              <column background="#fce4ec" padding="12" radius="4">
+                <text>格子 5</text>
+              </column>
+              <column background="#e0f2f1" padding="12" radius="4">
+                <text>格子 6</text>
+              </column>
+            </grid>
+            
+            <divider />
+            
+            <!-- Split 布局 -->
+            <text color="#666">Split 布局</text>
+            <split orientation="horizontal" sizes="30,70" height="120">
+              <column background="#e3f2fd" padding="12" fill>
+                <text>左侧面板 (30%)</text>
+              </column>
+              <second>
+                <column background="#f3e5f5" padding="12" fill>
+                  <text>右侧面板 (70%)</text>
+                </column>
+              </second>
+            </split>
+            
+            <divider />
+            
+            <!-- Spacer -->
+            <text color="#666">Spacer 间距</text>
+            <row padding="8" background="#f5f5f5" radius="4">
+              <text>左侧</text>
+              <spacer />
+              <text>中间</text>
+              <spacer />
+              <text>右侧</text>
+            </row>
+          </column>
+          
+          <!-- 按钮组件 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">按钮组件</text>
+            
+            <row gap="8" align="center">
+              <button variant="primary">主要按钮</button>
+              <button variant="outline">轮廓按钮</button>
+              <button variant="secondary">次要按钮</button>
+              <button variant="ghost">幽灵按钮</button>
+              <button disabled>禁用按钮</button>
+            </row>
+            
+            <divider />
+            
+            <!-- 分割按钮 -->
+            <row gap="8" align="center">
+              <split-button label="保存" @click="save">
+                <menu-item>另存为...</menu-item>
+                <menu-item>保存副本</menu-item>
+                <menu-separator />
+                <menu-item>导出</menu-item>
+              </split-button>
+              
+              <primary-split-button label="发布" @click="submit">
+                <menu-item>发布为草稿</menu-item>
+                <menu-item>定时发布</menu-item>
+              </primary-split-button>
+              
+              <menu-button label="更多操作">
+                <menu-item>编辑</menu-item>
+                <menu-item>复制</menu-item>
+                <menu-item>删除</menu-item>
+              </menu-button>
+            </row>
+            
+            <divider />
+            
+            <!-- 按钮组 -->
+            <text color="#666">按钮组</text>
+            <button-group>
+              <button variant="outline">左</button>
+              <button variant="outline">中</button>
+              <button variant="outline">右</button>
+            </button-group>
+            
+            <divider />
+            
+            <!-- 工具栏 -->
+            <text color="#666">工具栏</text>
+            <toolbar>
+              <button variant="ghost">
+                <icon name="search" size="16" />
+              </button>
+              <button variant="ghost">
+                <icon name="menu" size="16" />
+              </button>
+              <toolbar-separator />
+              <button variant="ghost">
+                <icon name="close" size="16" />
+              </button>
+            </toolbar>
+          </column>
+          
+          <!-- 表单组件 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">表单组件</text>
+            
+            <grid columns="2" gap="12">
+              <!-- 文本输入 -->
+              <column gap="4">
+                <text color="#666">用户名</text>
+                <text-input v-model="username" placeholder="请输入用户名" />
+              </column>
+              
+              <!-- 密码输入 -->
+              <column gap="4">
+                <text color="#666">密码</text>
+                <text-input v-model="password" type="password" placeholder="请输入密码" />
+              </column>
+              
+              <!-- 邮箱输入 -->
+              <column gap="4">
+                <text color="#666">邮箱</text>
+                <text-input v-model="email" placeholder="请输入邮箱" />
+              </column>
+              
+              <!-- 数字输入 -->
+              <column gap="4">
+                <text color="#666">年龄</text>
+                <number-input v-model="age" :min="0" :max="120" />
+              </column>
+            </grid>
+            
+            <divider />
+            
+            <!-- 滑块 -->
+            <column gap="8">
+              <row align="center" gap="8">
+                <text color="#666">评分: {{ score }}</text>
+                <slider v-model="score" :min="0" :max="100" grow="1" />
+              </row>
+              
+              <row align="center" gap="8">
+                <text color="#666">进度: {{ progress * 100 }}%</text>
+                <progress-bar :value="progress" grow="1" />
+              </row>
+            </column>
+            
+            <divider />
+            
+            <!-- 复选框 -->
+            <text color="#666">复选框</text>
+            <row gap="16">
+              <checkbox v-model="agree">同意条款</checkbox>
+              <checkbox-state :value="2" />
+            </row>
+            
+            <divider />
+            
+            <!-- 单选框 -->
+            <text color="#666">单选框</text>
+            <row gap="16">
+              <radio v-model="gender" value="male">男</radio>
+              <radio v-model="gender" value="female">女</radio>
+              <radio v-model="gender" value="other">其他</radio>
+            </row>
+            
+            <divider />
+            
+            <!-- 开关 -->
+            <text color="#666">开关</text>
+            <row gap="16">
+              <column gap="4">
+                <switch v-model="autoStart" />
+                <text font-size="12">开机自启</text>
+              </column>
+              <column gap="4">
+                <switch v-model="notifyEmail" />
+                <text font-size="12">邮件通知</text>
+              </column>
+              <column gap="4">
+                <switch v-model="notifySMS" />
+                <text font-size="12">短信通知</text>
+              </column>
+            </row>
+            
+            <divider />
+            
+            <!-- 选择器 -->
+            <grid columns="2" gap="12">
+              <column gap="4">
+                <text color="#666">城市</text>
+                <select v-model="city">
+                  <option value="beijing">北京</option>
+                  <option value="shanghai">上海</option>
+                  <option value="guangzhou">广州</option>
+                  <option value="shenzhen">深圳</option>
+                </select>
+              </column>
+              
+              <column gap="4">
+                <text color="#666">主题</text>
+                <segmented v-model="theme">
+                  <option value="light">浅色</option>
+                  <option value="dark">深色</option>
+                  <option value="auto">自动</option>
+                </segmented>
+              </column>
+            </grid>
+            
+            <divider />
+            
+            <!-- 组合框 -->
+            <column gap="4">
+              <text color="#666">标签（可搜索）</text>
+              <combobox v-model="tags" placeholder="选择或输入标签">
+                <option>前端</option>
+                <option>后端</option>
+                <option>全栈</option>
+                <option>移动端</option>
+                <option>桌面端</option>
+              </combobox>
+            </column>
+          </column>
+          
+          <!-- Tabs 标签页 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">标签页</text>
+            
+            <tabs v-model="currentTab">
+              <tab label="列表视图">
+                <column gap="8" padding="12">
+                  <text>这是列表视图的内容</text>
+                  <text>当前选中索引: {{ selectedIdx }}</text>
+                </column>
+              </tab>
+              <tab label="网格视图">
+                <column gap="8" padding="12">
+                  <text>这是网格视图的内容</text>
+                  <grid columns="3" gap="8">
+                    <column v-for="item in items" background="#f5f5f5" padding="8" radius="4">
+                      <text>{{ item.name }}</text>
+                      <text font-size="12" color="#666">{{ formatPrice(item.price) }}</text>
+                    </column>
+                  </grid>
+                </column>
+              </tab>
+              <tab label="详情视图">
+                <column gap="8" padding="12">
+                  <text>这是详情视图的内容</text>
+                  <text>描述: {{ description }}</text>
+                </column>
+              </tab>
+            </tabs>
+          </column>
+          
+          <!-- 列表组件 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">列表组件</text>
+            
+            <!-- 基础列表 -->
+            <text color="#666">基础列表</text>
+            <list :items="items" height="200" v-model="selectedIdx">
+              <row padding="8" gap="8" align="center">
+                <text grow="1">{{ item.name }}</text>
+                <text color="#666">{{ formatPrice(item.price) }}</text>
+              </row>
+            </list>
+            
+            <divider />
+            
+            <!-- 带图标的列表 -->
+            <text color="#666">带图标的列表</text>
+            <list :items="fruits" height="150">
+              <row padding="8" gap="8" align="center">
+                <icon name="search" size="16" />
+                <text>{{ item }}</text>
+              </row>
+            </list>
+          </column>
+          
+          <!-- 表格组件 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">表格组件</text>
+            
+            <table-view :items="users" height="200">
+              <column-def prop="name" label="姓名" width="150" />
+              <column-def prop="age" label="年龄" width="80" />
+              <column-def prop="email" label="邮箱" />
+              <column-def prop="active" label="状态" width="100">
+                <badge :label="item.active ? '活跃' : '未激活'" 
+                       :variant="item.active ? 'success' : 'default'" />
+              </column-def>
+            </table-view>
+          </column>
+          
+          <!-- 手风琴 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">手风琴</text>
+            
+            <accordion v-model="accordionIdx">
+              <accordion-item title="第一节：简介">
+                <column padding="8" gap="8">
+                  <text>这是第一节的内容。</text>
+                  <text>可以包含任意组件。</text>
+                </column>
+              </accordion-item>
+              <accordion-item title="第二节：功能">
+                <column padding="8" gap="8">
+                  <text>这是第二节的内容。</text>
+                  <text>展示手风琴组件的用法。</text>
+                </column>
+              </accordion-item>
+              <accordion-item title="第三节：总结">
+                <column padding="8" gap="8">
+                  <text>这是第三节的内容。</text>
+                  <text>mygo-dsl 提供了丰富的组件。</text>
+                </column>
+              </accordion-item>
+            </accordion>
+          </column>
+          
+          <!-- 可折叠 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">可折叠区域</text>
+            
+            <collapsible title="点击展开/收起">
+              <column padding="8" gap="8">
+                <text>这是可折叠区域的内容。</text>
+                <text>默认是收起状态。</text>
+                <row gap="8">
+                  <badge label="标签1" />
+                  <badge label="标签2" />
+                  <badge label="标签3" />
+                </row>
+              </column>
+            </collapsible>
+          </column>
+          
+          <!-- 搜索和条件渲染 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">搜索与条件渲染</text>
+            
+            <row gap="8">
+              <text-input v-model="searchQuery" placeholder="搜索..." grow="1" @submit="search" />
+              <button variant="outline" @click="search">搜索</button>
+              <button variant="ghost" @click="clearSearch">清除</button>
+            </row>
+            
+            <!-- v-if 条件渲染 -->
+            <column v-if="searchQuery" gap="8" padding="12" background="#f5f5f5" radius="4">
+              <text>搜索关键词: <text bold>{{ searchQuery }}</text></text>
+              <text>结果数量: {{ len(items) }}</text>
+            </column>
+            
+            <!-- v-for 循环 -->
+            <column gap="8">
+              <text color="#666">数字列表 (v-for)</text>
+              <row gap="8">
+                <badge v-for="n in numbers" :label="n" :variant="isEven(n) ? 'primary' : 'default'" />
+              </row>
+            </column>
+            
+            <!-- v-else-if / v-else -->
+            <column gap="8">
+              <text color="#666">条件分支</text>
+              <text v-if="count > 100" color="red">计数大于 100</text>
+              <text v-else-if="count > 50" color="orange">计数大于 50</text>
+              <text v-else-if="count > 0" color="green">计数大于 0</text>
+              <text v-else color="gray">计数为 0 或负数</text>
+            </column>
+          </column>
+          
+          <!-- Popover 弹出框 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">弹出框</text>
+            
+            <row gap="12">
+              <popover>
+                <button variant="outline">点击显示 Popover</button>
+                <content>
+                  <column padding="12" gap="8" width="200">
+                    <text bold>弹出框标题</text>
+                    <text>这是弹出框的内容。</text>
+                    <text>可以包含任意组件。</text>
+                  </column>
+                </content>
+              </popover>
+              
+              <popover trigger="hover">
+                <button variant="outline">悬停显示</button>
+                <content>
+                  <column padding="12">
+                    <text>悬停触发</text>
+                  </column>
+                </content>
+              </popover>
+            </row>
+          </column>
+          
+          <!-- 表达式展示 -->
+          <column background="white" padding="20" radius="8" border="1 #e0e0e0" gap="12">
+            <text bold font-size="16">表达式功能</text>
+            
+            <grid columns="2" gap="12">
+              <column gap="4">
+                <text color="#666">算术运算</text>
+                <text>{{ count }} + 10 = {{ count + 10 }}</text>
+                <text>{{ price }} * 2 = {{ price * 2 }}</text>
+              </column>
+              
+              <column gap="4">
+                <text color="#666">比较运算</text>
+                <text>{{ count }} > 50: {{ count > 50 }}</text>
+                <text>{{ age }} >= 18: {{ age >= 18 }}</text>
+              </column>
+              
+              <column gap="4">
+                <text color="#666">逻辑运算</text>
+                <text>{{ isActive && agree }}</text>
+                <text>{{ isActive || agree }}</text>
+              </column>
+              
+              <column gap="4">
+                <text color="#666">三元运算</text>
+                <text>{{ count > 50 ? "大" : "小" }}</text>
+                <text>{{ isActive ? "激活" : "未激活" }}</text>
+              </column>
+            </grid>
+          </column>
+          
+        </column>
+      </scroll>
+      
+    </column>
+  </row>
+  
+  <!-- Modal 弹窗 -->
+  <modal v-if="showModal" @close="closeModal">
+    <column padding="24" gap="16" width="400">
+      <row align="center">
+        <text bold font-size="18" grow="1">弹窗标题</text>
+        <button variant="ghost" @click="closeModal">
+          <icon name="close" size="20" />
+        </button>
+      </row>
+      <divider />
+      <text>这是弹窗的内容。</text>
+      <text>可以包含任意组件和布局。</text>
+      <text-input v-model="username" placeholder="在弹窗中编辑" />
+      <divider />
+      <row gap="8" align="end">
+        <button variant="outline" @click="closeModal">取消</button>
+        <button variant="primary" @click="closeModal">确定</button>
+      </row>
+    </column>
+  </modal>
+  
+  <!-- Alert Dialog 对话框 -->
+  <alert-dialog v-if="showDialog" @close="closeDialog">
+    <column padding="24" gap="16" width="360">
+      <text bold font-size="18">确认操作</text>
+      <text>确定要执行此操作吗？此操作不可撤销。</text>
+      <row gap="8" align="end">
+        <button variant="outline" @click="closeDialog">取消</button>
+        <button variant="primary" @click="closeDialog">确定</button>
+      </row>
+    </column>
+  </alert-dialog>
+  
+  <!-- 快捷键 -->
+  <shortcuts>
+    <shortcut key="Escape" @press="closeModal" />
+    <shortcut key="Escape" @press="closeDialog" />
+  </shortcuts>
+</template>

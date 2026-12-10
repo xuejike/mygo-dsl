@@ -1,0 +1,84 @@
+<template name="settings">
+  <column fill padding="24" gap="20">
+    <!-- 标题 -->
+    <text bold font-size="24">设置</text>
+    <divider />
+
+    <!-- 基础设置 -->
+    <column gap="12">
+      <text bold font-size="16">基础设置</text>
+      
+      <row gap="12" align="center">
+        <text width="120">应用名称</text>
+        <text-input v-model="appName" placeholder="请输入应用名称" grow="1" />
+      </row>
+
+      <row gap="12" align="center">
+        <text width="120">开机自启</text>
+        <switch v-model="autoStart" />
+      </row>
+
+      <row gap="12" align="center">
+        <text width="120">主题</text>
+        <segmented v-model="theme">
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+          <option value="auto">跟随系统</option>
+        </segmented>
+      </row>
+    </column>
+
+    <divider />
+
+    <!-- 通知设置 -->
+    <column gap="12">
+      <text bold font-size="16">通知设置</text>
+
+      <row gap="12" align="center">
+        <text width="120">邮件通知</text>
+        <switch v-model="notifyEmail" />
+      </row>
+
+      <row gap="12" align="center">
+        <text width="120">短信通知</text>
+        <switch v-model="notifySMS" />
+      </row>
+
+      <row gap="12" align="center">
+        <text width="120">推送通知</text>
+        <switch v-model="notifyPush" />
+      </row>
+    </column>
+
+    <divider />
+
+    <!-- 隐私设置 -->
+    <column gap="12">
+      <text bold font-size="16">隐私设置</text>
+
+      <row gap="12" align="center">
+        <text width="120">共享数据</text>
+        <switch v-model="shareData" />
+      </row>
+
+      <row gap="12" align="center">
+        <text width="120">数据分析</text>
+        <switch v-model="analytics" />
+      </row>
+    </column>
+
+    <divider />
+
+    <!-- 保存状态 -->
+    <row v-if="saved" padding="12" background="#e8f5e9" radius="4">
+      <text color="#2e7d32">✓ 设置已保存</text>
+    </row>
+
+    <!-- 按钮 -->
+    <row gap="8" align="end">
+      <button variant="outline" @click="reset">重置</button>
+      <button variant="outline" @click="cancel">取消</button>
+      <button variant="primary" @click="save">保存</button>
+    </row>
+  </column>
+</template>

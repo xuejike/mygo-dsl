@@ -1,0 +1,94 @@
+<template name="todo">
+  <column fill padding="24" gap="16">
+    <!-- 标题 -->
+    <text bold font-size="24">待办事项</text>
+    <text color="#666">剩余 {{ getRemainingCount() }} 项未完成</text>
+    
+    <divider />
+
+    <!-- 添加新待办 -->
+    <column gap="8">
+      <row gap="8">
+        <text-input v-model="newTodo" placeholder="添加新待办..." grow="1" @submit="addTodo" />
+        <select v-model="priority" width="100">
+          <option value="high">高</option>
+          <option value="medium">中</option>
+          <option value="low">低</option>
+        </select>
+        <button variant="primary" @click="addTodo">添加</button>
+      </row>
+    </column>
+
+    <divider />
+
+    <!-- 过滤器 -->
+    <row gap="8">
+      <text color="#666">筛选:</text>
+      <button :variant="filter == 'all' ? 'primary' : 'outline'" @click="filter = 'all'">全部</button>
+      <button :variant="filter == 'active' ? 'primary' : 'outline'" @click="filter = 'active'">进行中</button>
+      <button :variant="filter == 'completed' ? 'primary' : 'outline'" @click="filter = 'completed'">已完成</button>
+      <spacer />
+      <button variant="ghost" @click="clearCompleted">清除已完成</button>
+    </row>
+
+    <!-- 待办列表 -->
+    <scroll grow="1">
+      <column gap="8">
+        <row v-for="item, index in items" 
+             padding="12" 
+             :background="item.done ? '#f5f5f5' : 'white'" 
+             radius="4"
+             border="1 #e0e0e0"
+             gap="8"
+             align="center">
+          
+          <!-- 复选框 -->
+          <checkbox :value="item.done" @change="editIndex = index; toggleTodo()" />
+          
+          <!-- 文本 -->
+          <column grow="1" gap="4">
+            <text :color="item.done ? '#999' : '#333'" 
+                  :style="item.done ? 'text-decoration: line-through' : ''">
+              {{ item.text }}
+            </text>
+            <row gap="4">
+              <badge :label="item.priority == 'high' ? '高优先级' : item.priority == 'medium' ? '中优先级' : '低优先级'"
+                     :variant="item.priority == 'high' ? 'error' : item.priority == 'medium' ? 'warning' : 'default'" />
+            </row>
+          </column>
+          
+          <!-- 操作按钮 -->
+          <row gap="4">
+            <button variant="ghost" @click="editIndex = index; startEdit()">编辑</button>
+            <button variant="ghost" @click="editIndex = index; removeTodo()">删除</button>
+          </row>
+        </row>
+        
+        <!-- 空状态 -->
+        <column v-if="len(items) == 0" padding="40" align="center" gap="8">
+          <text color="#999" font-size="16">暂无待办事项</text>
+          <text color="#999">添加一个新的待办开始吧！</text>
+        </column>
+      </column>
+    </scroll>
+
+    <!-- 编辑对话框 -->
+    <modal v-if="editIndex >= 0" @close="cancelEdit">
+      <column padding="24" gap="16" width="400">
+        <text bold font-size="18">编辑待办</text>
+        <divider />
+        <text-input v-model="editText" placeholder="待办内容" />
+        <divider />
+        <row gap="8" align="end">
+          <button variant="outline" @click="cancelEdit">取消</button>
+          <button variant="primary" @click="saveEdit">保存</button>
+        </row>
+      </column>
+    </modal>
+
+    <!-- 快捷键 -->
+    <shortcuts>
+      <shortcut key="Escape" @press="cancelEdit" />
+    </shortcuts>
+  </column>
+</template>
