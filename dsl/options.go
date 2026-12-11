@@ -12,13 +12,15 @@ type loadConfig struct {
 	host         *Host
 	viewModels   map[string]any
 	componentVMs map[string]any // 模板组件独立 ViewModel（组件名 -> 结构体指针，WithComponentViewModel）
-	resolvers    map[string]Resolver
-	provide      []any
-	lenient      bool
-	noGlobals    bool
-	placeholders bool
-	namespace    string          // 当前文档命名空间（模板内组件用，WithNamespace）
-	imageHandles map[string]bool // 已声明的图像 handle 名字
+	// 模板组件按需创建的 ViewModel（组件名 -> 工厂，WithComponentViewModelFactory）
+	componentVMFactories map[string]func() any
+	resolvers            map[string]Resolver
+	provide              []any
+	lenient              bool
+	noGlobals            bool
+	placeholders         bool
+	namespace            string          // 当前文档命名空间（模板内组件用，WithNamespace）
+	imageHandles         map[string]bool // 已声明的图像 handle 名字
 	// 模板内组件限制
 	maxDepth      int // 最大嵌套深度，默认 16
 	maxNodes      int // 最大展开节点数，默认 5000
@@ -65,6 +67,19 @@ func WithComponentViewModel(component string, ptr any) LoadOption {
 			c.componentVMs = make(map[string]any)
 		}
 		c.componentVMs[component] = ptr
+	}
+}
+
+// WithComponentViewModelFactory 为模板组件按需创建 ViewModel：组件首次渲染时才调用 factory
+// 创建并绑定（之后复用同一实例），解析规则与 WithComponentViewModel 相同。
+// 适合 tab 页等不一定会打开的组件，避免加载文档时就初始化（读库、联网等）。
+// factory 返回结构体指针；返回值绑定失败时记录日志，组件内名字全部回落外层。
+func WithComponentViewModelFactory(component string, factory func() any) LoadOption {
+	return func(c *loadConfig) {
+		if c.componentVMFactories == nil {
+			c.componentVMFactories = make(map[string]func() any)
+		}
+		c.componentVMFactories[component] = factory
 	}
 }
 

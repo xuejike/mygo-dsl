@@ -283,6 +283,25 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		}
 		compResolvers[name] = &componentVMResolver{Resolver: inner, vm: b}
 	}
+	// 按需创建的组件 ViewModel：首次渲染时由 lazyComponentVM 创建并绑定
+	var lazyVMs []*lazyComponentVM
+	for name, factory := range cfg.componentVMFactories {
+		if _, ok := renderComps[name]; !ok {
+			errs = append(errs, fmt.Errorf("WithComponentViewModelFactory: 模板组件 %q 不存在", name))
+			continue
+		}
+		if _, dup := compResolvers[name]; dup {
+			errs = append(errs, fmt.Errorf("模板组件 %q 同时使用了 WithComponentViewModel 和 WithComponentViewModelFactory", name))
+			continue
+		}
+		if factory == nil {
+			errs = append(errs, fmt.Errorf("WithComponentViewModelFactory: 组件 %q 的 factory 为 nil", name))
+			continue
+		}
+		lz := &lazyComponentVM{name: name, factory: factory, host: cfg.host, runOnMain: cfg.runOnMain}
+		lazyVMs = append(lazyVMs, lz)
+		compResolvers[name] = lz
+	}
 	if len(errs) > 0 {
 		return nil, joinErrors(errs)
 	}
@@ -457,7 +476,7 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		log.Printf("[mygo-dsl] 警告：%s", w)
 	}
 
-	return &Document{
+	doc := &Document{
 		views:           views,
 		shortcuts:       shortcuts,
 		renderer:        renderer,
@@ -467,7 +486,12 @@ func Load(fsys fs.FS, files []string, opts ...LoadOption) (*Document, error) {
 		Warnings:        cfg.warnings,
 		animatingViews:  make(map[string]bool),
 		animCancelFlags: make(map[string]*atomic.Bool),
-	}, nil
+	}
+	// 按需创建的组件 ViewModel 绑定后要登记到文档，才能触发 On<字段>Changed 回调
+	for _, lz := range lazyVMs {
+		lz.doc = doc
+	}
+	return doc, nil
 }
 
 // Render 渲染指定视图到当前帧。

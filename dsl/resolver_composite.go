@@ -2,6 +2,7 @@ package dsl
 
 import (
 	"fmt"
+	"log"
 	"reflect"
 
 	"github.com/xuejike/mygo-dsl/internal/reflectcall"
@@ -147,6 +148,84 @@ func (c *componentVMResolver) GetField(name string) any {
 	}
 	if fv.CanAddr() {
 		return fv.Addr().Interface()
+	}
+	return nil
+}
+
+// lazyComponentVM 按需创建的组件 ViewModel（WithComponentViewModelFactory）。
+// 组件首次渲染、渲染器首次询问 Owns 时调用 factory 创建并绑定，之后复用；只在 UI 线程使用。
+type lazyComponentVM struct {
+	name      string
+	factory   func() any
+	host      *Host
+	runOnMain func(func())
+	doc       *Document // 加载完成后设置，用于登记绑定（字段变化回调）
+
+	res    *componentVMResolver
+	failed bool // 创建或绑定失败后不再重试
+}
+
+// get 返回已创建的 resolver；首次调用时创建并绑定。
+func (l *lazyComponentVM) get() *componentVMResolver {
+	if l.res != nil || l.failed {
+		return l.res
+	}
+	ptr := l.factory()
+	b, errs := viewmodel.Bind(ptr, "component:"+l.name)
+	if len(errs) > 0 {
+		l.failed = true
+		log.Printf("[mygo-dsl] 组件 %q 的 ViewModel 绑定失败: %v", l.name, joinErrors(errs))
+		return nil
+	}
+	var inner render.Resolver = b
+	if l.host != nil {
+		inner = &compositeResolver{vm: b, host: l.host, runOnMain: l.runOnMain}
+	}
+	l.res = &componentVMResolver{Resolver: inner, vm: b}
+	if l.doc != nil {
+		l.doc.vmBindings = append(l.doc.vmBindings, b)
+	}
+	return l.res
+}
+
+// Owns 报告名字是否属于本组件 ViewModel（会触发按需创建）。
+func (l *lazyComponentVM) Owns(name string) bool {
+	r := l.get()
+	return r != nil && r.Owns(name)
+}
+
+func (l *lazyComponentVM) GetVar(name string) (any, bool) {
+	if r := l.get(); r != nil {
+		return r.GetVar(name)
+	}
+	return nil, false
+}
+
+func (l *lazyComponentVM) CallFunc(name string, args []any) (any, error) {
+	if r := l.get(); r != nil {
+		return r.CallFunc(name, args)
+	}
+	return nil, fmt.Errorf("组件 %q 的 ViewModel 不可用", l.name)
+}
+
+func (l *lazyComponentVM) CallAction(name string, args []any) error {
+	if r := l.get(); r != nil {
+		return r.CallAction(name, args)
+	}
+	return fmt.Errorf("组件 %q 的 ViewModel 不可用", l.name)
+}
+
+func (l *lazyComponentVM) SetField(name string, val any) error {
+	if r := l.get(); r != nil {
+		return r.SetField(name, val)
+	}
+	return fmt.Errorf("组件 %q 的 ViewModel 不可用", l.name)
+}
+
+// GetField 返回本组件 ViewModel 字段的指针（v-model 用）。
+func (l *lazyComponentVM) GetField(name string) any {
+	if r := l.get(); r != nil {
+		return r.GetField(name)
 	}
 	return nil
 }
