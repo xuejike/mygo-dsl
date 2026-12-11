@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -14,9 +15,9 @@ import (
 // Catalog 是消息目录，存储多语言翻译。
 type Catalog struct {
 	mu       sync.RWMutex
-	source   string                          // 源语言，默认 "en"
-	locales  map[string]map[string]*Message  // locale -> key -> message
-	fallback map[string]string               // 缺失键的回退（Host.Translate）
+	source   string                         // 源语言，默认 "en"
+	locales  map[string]map[string]*Message // locale -> key -> message
+	fallback map[string]string              // 缺失键的回退（Host.Translate）
 }
 
 // Message 是一条翻译消息。
@@ -115,7 +116,7 @@ func (c *Catalog) HasLocale(locale string) bool {
 // I2 修复：区分目录不存在和权限错误；放宽 BCP47 标签。
 func LoadLocales(fsys fs.FS, dir, source string) (*Catalog, error) {
 	catalog := NewCatalog(source)
-	
+
 	// 读取目录
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
@@ -127,10 +128,10 @@ func LoadLocales(fsys fs.FS, dir, source string) (*Catalog, error) {
 		// 其他错误（如权限错误）返回错误
 		return nil, fmt.Errorf("读取目录 %q 失败: %w", dir, err)
 	}
-	
+
 	// BCP 47 语言标签正则 - I2 修复：放宽限制，支持小写 region
 	bcp47Re := regexp.MustCompile(`^[a-z]{2,3}(-[A-Za-z]{3})?(-[A-Za-z]{2})?(-[a-zA-Z0-9]+)*$`)
-	
+
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -143,25 +144,25 @@ func LoadLocales(fsys fs.FS, dir, source string) (*Catalog, error) {
 		if !bcp47Re.MatchString(locale) {
 			return nil, fmt.Errorf("文件名 %q 不是规范的 BCP 47 语言标签", name)
 		}
-		
+
 		// 读取并解析 JSON - 使用正斜杠以兼容 fs.FS
 		path := dir + "/" + name
 		data, err := fs.ReadFile(fsys, path)
 		if err != nil {
 			return nil, fmt.Errorf("读取 %s: %w", path, err)
 		}
-		
+
 		var arb map[string]any
 		if err := json.Unmarshal(data, &arb); err != nil {
 			return nil, fmt.Errorf("解析 %s: %w", path, err)
 		}
-		
+
 		// 解析 ARB 格式
 		if err := parseARB(catalog, locale, arb); err != nil {
 			return nil, fmt.Errorf("解析 %s: %w", path, err)
 		}
 	}
-	
+
 	return catalog, nil
 }
 
@@ -173,7 +174,7 @@ func parseARB(catalog *Catalog, locale string, arb map[string]any) error {
 			return fmt.Errorf("@@locale %q 与文件名 %q 不符", locStr, locale)
 		}
 	}
-	
+
 	// 提取消息
 	for key, value := range arb {
 		if strings.HasPrefix(key, "@@") {
@@ -182,12 +183,12 @@ func parseARB(catalog *Catalog, locale string, arb map[string]any) error {
 		if strings.HasPrefix(key, "@") {
 			continue // 跳过消息元数据（稍后处理）
 		}
-		
+
 		msgValue, ok := value.(string)
 		if !ok {
 			continue
 		}
-		
+
 		// 查找对应的元数据
 		var placeholders []Placeholder
 		if meta, ok := arb["@"+key]; ok {
@@ -212,10 +213,10 @@ func parseARB(catalog *Catalog, locale string, arb map[string]any) error {
 				}
 			}
 		}
-		
+
 		catalog.SetMessage(locale, key, msgValue, placeholders)
 	}
-	
+
 	return nil
 }
 
@@ -225,7 +226,7 @@ func (c *Catalog) Format(locale, key string, args ...any) string {
 	if c == nil {
 		return key
 	}
-	
+
 	msg := c.GetMessage(locale, key)
 	if msg == nil {
 		// 尝试源语言
@@ -237,55 +238,206 @@ func (c *Catalog) Format(locale, key string, args ...any) string {
 			return key
 		}
 	}
-	
-	return formatMessage(msg.Value, args)
+
+	return formatMessage(locale, msg.Value, args, msg.Placeholders)
 }
 
-// formatMessage 格式化消息文本（I1 修复：单次扫描替换避免二次替换）。
-func formatMessage(text string, args []any) string {
-	// 简单的占位符替换：{0}, {1}, ... 或 {name}
-	result := text
-	
-	// 处理复数：{count, plural, =0 {No files} one {# file} other {# files}}
-	// 这里简化实现，只处理基本的复数
-	if strings.Contains(result, ", plural,") {
-		// TODO: 完整的复数处理
+// formatMessage 格式化消息文本。
+// 支持：位置占位符 {0}、按 Placeholders 声明名引用 {name}、带格式说明 {0,number}，
+// 以及 ICU 子集 {n, plural, =0 {..} one {..} other {..}}（# 代表数值）与 {k, select, a {..} other {..}}。
+// 采用单次扫描，替换结果不会被再次解析。
+func formatMessage(locale, text string, args []any, placeholders []Placeholder) string {
+	names := make(map[string]int, len(placeholders))
+	for i, ph := range placeholders {
+		names[ph.Name] = i
 	}
-	
-	// I1 修复：使用单次扫描替换，避免二次替换问题
-	// 构建参数映射
-	paramMap := make(map[string]string)
-	for i, arg := range args {
-		// 位置参数
-		paramMap[fmt.Sprintf("%d", i)] = formatArg(arg)
+	lookup := func(key string) (any, bool) {
+		key = strings.TrimSpace(key)
+		if i, err := strconv.Atoi(key); err == nil {
+			if i >= 0 && i < len(args) {
+				return args[i], true
+			}
+			return nil, false
+		}
+		if i, ok := names[key]; ok && i < len(args) {
+			return args[i], true
+		}
+		return nil, false
 	}
-	
-	// 单次扫描替换所有占位符
+	return formatSegment(locale, text, lookup, nil)
+}
+
+// formatSegment 扫描文本并展开占位符。hash 非 nil 时 # 被替换为该值（plural 分支内使用）。
+func formatSegment(locale, text string, lookup func(string) (any, bool), hash *string) string {
 	var buf strings.Builder
 	buf.Grow(len(text))
-	i := 0
-	for i < len(text) {
-		if text[i] == '{' {
-			// 查找匹配的 }
-			j := strings.Index(text[i:], "}")
-			if j > 0 {
-				key := text[i+1 : i+j]
-				// 检查是否有格式说明（如 {0,number}）
-				if commaIdx := strings.Index(key, ","); commaIdx > 0 {
-					key = key[:commaIdx]
-				}
-				if val, ok := paramMap[key]; ok {
-					buf.WriteString(val)
-					i += j + 1
-					continue
-				}
+	for i := 0; i < len(text); i++ {
+		ch := text[i]
+		if ch == '#' && hash != nil {
+			buf.WriteString(*hash)
+			continue
+		}
+		if ch != '{' {
+			buf.WriteByte(ch)
+			continue
+		}
+		end := matchBrace(text, i)
+		if end < 0 {
+			buf.WriteString(text[i:])
+			break
+		}
+		buf.WriteString(expandPlaceholder(locale, text[i+1:end], text[i:end+1], lookup))
+		i = end
+	}
+	return buf.String()
+}
+
+// matchBrace 返回与 text[open] 处 { 匹配的 } 位置，未闭合返回 -1。
+func matchBrace(text string, open int) int {
+	depth := 0
+	for i := open; i < len(text); i++ {
+		switch text[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i
 			}
 		}
-		buf.WriteByte(text[i])
-		i++
 	}
-	
-	return buf.String()
+	return -1
+}
+
+// expandPlaceholder 展开一个 {…} 占位符；无法识别时原样返回 raw。
+func expandPlaceholder(locale, inner, raw string, lookup func(string) (any, bool)) string {
+	parts := strings.SplitN(inner, ",", 3)
+	val, ok := lookup(parts[0])
+	if !ok {
+		return raw
+	}
+	if len(parts) == 1 {
+		return formatArg(val)
+	}
+	kind := strings.TrimSpace(parts[1])
+	switch kind {
+	case "plural", "select":
+		if len(parts) < 3 {
+			return raw
+		}
+		options := parseOptions(parts[2])
+		if kind == "plural" {
+			n, ok := toNumber(val)
+			if !ok {
+				return raw
+			}
+			hash := formatArg(val)
+			branch, found := options["="+strconv.FormatFloat(n, 'f', -1, 64)]
+			if !found {
+				branch, found = options[pluralCategory(locale, n)]
+			}
+			if !found {
+				branch, found = options["other"]
+			}
+			if !found {
+				return raw
+			}
+			return formatSegment(locale, branch, lookup, &hash)
+		}
+		branch, found := options[formatArg(val)]
+		if !found {
+			branch, found = options["other"]
+		}
+		if !found {
+			return raw
+		}
+		return formatSegment(locale, branch, lookup, nil)
+	default:
+		// number/date/time 等格式说明：按普通值输出
+		return formatArg(val)
+	}
+}
+
+// parseOptions 解析 "=0 {none} one {# file} other {# files}" 为 选择器 -> 分支文本。
+func parseOptions(s string) map[string]string {
+	opts := map[string]string{}
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		start := i
+		for i < len(s) && s[i] != '{' && s[i] != ' ' && s[i] != '\t' {
+			i++
+		}
+		sel := s[start:i]
+		for i < len(s) && s[i] != '{' {
+			i++
+		}
+		if sel == "" || i >= len(s) {
+			break
+		}
+		end := matchBrace(s, i)
+		if end < 0 {
+			break
+		}
+		opts[sel] = s[i+1 : end]
+		i = end + 1
+	}
+	return opts
+}
+
+// pluralCategory 返回复数类别。无复数形态的语言（中日韩越泰印尼）恒为 other；
+// 法语 0 与 1 都是 one；其余按英语规则（仅 1 为 one）。
+func pluralCategory(locale string, n float64) string {
+	lang := strings.ToLower(locale)
+	if i := strings.IndexAny(lang, "-_"); i > 0 {
+		lang = lang[:i]
+	}
+	switch lang {
+	case "zh", "ja", "ko", "vi", "th", "id":
+		return "other"
+	case "fr":
+		if n == 0 || n == 1 {
+			return "one"
+		}
+		return "other"
+	}
+	if n == 1 {
+		return "one"
+	}
+	return "other"
+}
+
+// toNumber 把常见数值类型转为 float64。
+func toNumber(v any) (float64, bool) {
+	switch x := v.(type) {
+	case int:
+		return float64(x), true
+	case int8:
+		return float64(x), true
+	case int16:
+		return float64(x), true
+	case int32:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case uint:
+		return float64(x), true
+	case uint8:
+		return float64(x), true
+	case uint16:
+		return float64(x), true
+	case uint32:
+		return float64(x), true
+	case uint64:
+		return float64(x), true
+	case float32:
+		return float64(x), true
+	case float64:
+		return x, true
+	}
+	return 0, false
 }
 
 // formatArg 格式化参数值。

@@ -63,8 +63,13 @@ func main() {
 			}
 		case "--repeat":
 			i++
-			// G2 修复：添加未实现警告
-			fmt.Fprintln(os.Stderr, "警告: --repeat 选项尚未实现")
+			if i < len(args) {
+				if n, err := strconv.Atoi(args[i]); err == nil && n >= 0 {
+					opts = append(opts, preview.WithRepeat(n))
+				} else {
+					fmt.Fprintf(os.Stderr, "警告: --repeat 需要非负整数，得到 %q\n", args[i])
+				}
+			}
 		case "--components":
 			listComponents = true
 		case "--gallery":

@@ -20,11 +20,11 @@
 
       <row gap="12" align="center">
         <text width="120">主题</text>
-        <segmented v-model="theme">
-          <option value="light">浅色</option>
-          <option value="dark">深色</option>
-          <option value="auto">跟随系统</option>
-        </segmented>
+        <row gap="8">
+          <button :variant="isLight() ? 'primary' : 'outline'" @click="setThemeLight">浅色</button>
+          <button :variant="isDark() ? 'primary' : 'outline'" @click="setThemeDark">深色</button>
+          <button :variant="isAuto() ? 'primary' : 'outline'" @click="setThemeAuto">跟随系统</button>
+        </row>
       </row>
     </column>
 

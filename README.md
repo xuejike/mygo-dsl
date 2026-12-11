@@ -79,16 +79,21 @@ func main() {
         panic(err)
     }
 
-    w := mygo.NewWindow(mygo.WindowOptions{
-        Title:  "示例",
-        Width:  680,
-        Height: 480,
-        Content: ui.View(func(c *ui.Context) {
-            doc.Render(c, "settings")
-        }),
+    // 窗口必须在应用就绪后创建，直接在 main 里 NewWindow 会 panic
+    mygo.App.WhenReady(func() {
+        w := mygo.NewWindow(mygo.WindowOptions{
+            Title:  "示例",
+            Width:  680,
+            Height: 480,
+            Content: ui.View(func(c *ui.Context) {
+                doc.Render(c, "settings")
+            }),
+        })
+        w.Show()
     })
-    w.Show()
-    mygo.App.Run()
+    if err := mygo.App.Run(); err != nil {
+        panic(err)
+    }
 }
 ```
 

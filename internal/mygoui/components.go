@@ -136,14 +136,14 @@ func init() {
 func Specs() []ext.Spec {
 	result := make([]ext.Spec, len(specs))
 	copy(result, specs)
-	
+
 	// 合并补充属性到对应的 Spec
 	for i := range result {
 		if supp, ok := SupplementProps[result[i].Tag]; ok {
 			// 创建新的 Props 切片，避免修改原始 specs
 			newProps := make([]ext.Prop, len(result[i].Props), len(result[i].Props)+len(supp))
 			copy(newProps, result[i].Props)
-			
+
 			// 添加补充属性（跳过已存在的）
 			existing := make(map[string]bool)
 			for _, p := range result[i].Props {
@@ -157,7 +157,7 @@ func Specs() []ext.Spec {
 			result[i].Props = newProps
 		}
 	}
-	
+
 	return result
 }
 
@@ -319,8 +319,16 @@ func splitSpec() ext.Spec {
 
 			first := n.Slot("first")
 			second := n.Slot("second")
-			firstFn := func() { if first != nil { first() } }
-			secondFn := func() { if second != nil { second() } }
+			firstFn := func() {
+				if first != nil {
+					first()
+				}
+			}
+			secondFn := func() {
+				if second != nil {
+					second()
+				}
+			}
 
 			var el ui.Element
 			switch {
@@ -1622,7 +1630,11 @@ func treeItemSpec() ext.Spec {
 					n.Children()
 				}
 			})
-			n.Layout(el)
+			el = n.Layout(el)
+			// mygo 原生只在点击箭头时展开；有子节点时点击整行也切换展开状态
+			if n.Children != nil {
+				el.OnClick(func() { *ptr = !*ptr })
+			}
 		},
 	}
 }
@@ -2074,9 +2086,8 @@ func numberInputSpec() ext.Spec {
 				tmp := 0.0
 				ptr = &tmp
 			}
-			if *ptr < lo || *ptr > hi {
-				*ptr = lo
-			}
+			// P1-7 修复：移除渲染期写回，避免违反纯读契约
+			// 钳制应在用户输入时处理，而非渲染时
 			el := n.Layout(ui.NumberInput(c, ptr, lo, hi, step))
 			if n.HasEvent("change") {
 				el.OnChange(func() { n.Emit("change") })
@@ -2098,6 +2109,7 @@ func textInputSpec() ext.Spec {
 			ext.Prop{Name: "font-size", Type: ext.Float},
 			ext.Prop{Name: "placeholder", Type: ext.String},
 			ext.Prop{Name: "label", Type: ext.String},
+			ext.Prop{Name: "auto-focus", Type: ext.Bool},
 		),
 		Models: []ext.Model{{Type: ext.ModelString}},
 		Events: []string{"change", "submit"},
@@ -2133,6 +2145,10 @@ func textInputSpec() ext.Spec {
 				if h := n.Handle(n.Str("bind")); h != nil {
 					el.Bind(h)
 				}
+			}
+			// auto-focus 属性：自动获取焦点（在元素出现的帧生效）
+			if n.Bool("auto-focus") {
+				el.AutoFocus()
 			}
 			if n.HasEvent("change") {
 				el.OnChange(func() { n.Emit("change") })

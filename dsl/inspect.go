@@ -51,7 +51,7 @@ type InspectComponent struct {
 	Name  string                 `json:"name"`
 	Props []InspectComponentProp `json:"props,omitempty"`
 	Emits []string               `json:"emits,omitempty"`
-	Root  *InspectNode             `json:"root,omitempty"`
+	Root  *InspectNode           `json:"root,omitempty"`
 }
 
 // InspectResult 是 Inspect 的完整输出。

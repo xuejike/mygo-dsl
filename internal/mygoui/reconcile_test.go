@@ -121,45 +121,45 @@ func buildExcludedSet() map[string]string {
 		"WebView":    "需要 Go 平台对象",
 		"Video":      "需要 Go 平台对象",
 		// *Base 构造（主题化版本已提供）
-		"ColumnBase":           "Base 构造",
-		"RowBase":              "Base 构造",
-		"ButtonBase":           "Base 构造",
-		"SwitchBase":           "Base 构造",
-		"TextInputBase":        "Base 构造",
-		"CheckboxBase":         "Base 构造",
-		"ToggleBase":           "Base 构造",
-		"SliderBase":           "Base 构造",
-		"AccordionBase":        "Base 构造",
-		"CollapsibleBase":      "Base 构造",
-		"ComboboxBase":         "Base 构造",
-		"PopoverBase":          "Base 构造",
-		"SegmentedBase":        "Base 构造",
-		"TabsBase":             "Base 构造",
-		"TextAreaBase":         "Base 构造",
-		"TreeBase":             "Base 构造",
-		"ContextMenuBase":      "Base 构造",
-		"DialogBase":           "Base 构造",
-		"MenuBase":             "Base 构造",
-		"ToastViewportBase":    "Base 构造",
-		"TooltipBase":          "Base 构造",
-		"CheckboxStateBase":    "Base 构造",
-		"TextAreaBufferBase":   "Base 构造",
-		"TextInputBufferBase":  "Base 构造",
-		"RadioBase":            "Base 构造",
-		"SelectBase":           "Base 构造",
-		"SelectBaseOpen":       "Base 构造",
+		"ColumnBase":          "Base 构造",
+		"RowBase":             "Base 构造",
+		"ButtonBase":          "Base 构造",
+		"SwitchBase":          "Base 构造",
+		"TextInputBase":       "Base 构造",
+		"CheckboxBase":        "Base 构造",
+		"ToggleBase":          "Base 构造",
+		"SliderBase":          "Base 构造",
+		"AccordionBase":       "Base 构造",
+		"CollapsibleBase":     "Base 构造",
+		"ComboboxBase":        "Base 构造",
+		"PopoverBase":         "Base 构造",
+		"SegmentedBase":       "Base 构造",
+		"TabsBase":            "Base 构造",
+		"TextAreaBase":        "Base 构造",
+		"TreeBase":            "Base 构造",
+		"ContextMenuBase":     "Base 构造",
+		"DialogBase":          "Base 构造",
+		"MenuBase":            "Base 构造",
+		"ToastViewportBase":   "Base 构造",
+		"TooltipBase":         "Base 构造",
+		"CheckboxStateBase":   "Base 构造",
+		"TextAreaBufferBase":  "Base 构造",
+		"TextInputBufferBase": "Base 构造",
+		"RadioBase":           "Base 构造",
+		"SelectBase":          "Base 构造",
+		"SelectBaseOpen":      "Base 构造",
 		// 不适合声明式
-		"Stack":      "mygo 无对应控件（DSL 用 column/row）",
-		"KeyCapture": "需要 Go 平台对象",
+		"Stack":       "mygo 无对应控件（DSL 用 column/row）",
+		"KeyCapture":  "需要 Go 平台对象",
 		"PointerArea": "需要 Go 平台对象",
 		"Canvas":      "需要 Go 平台对象",
 		"Overlay":     "DSL 用 popover/modal",
 		"Themed":      "主题由扩展库提供",
 		// TextBuffer 变体
-		"TextBuffer":        "底层缓冲",
-		"TextBufferBase":    "底层缓冲",
-		"TextAreaBuffer":    "底层缓冲",
-		"TextInputBuffer":   "底层缓冲",
+		"TextBuffer":      "底层缓冲",
+		"TextBufferBase":  "底层缓冲",
+		"TextAreaBuffer":  "底层缓冲",
+		"TextInputBuffer": "底层缓冲",
 		// Split 变体（DSL 用属性控制）
 		"SplitPercent":         "用 split + percent 属性",
 		"SplitVertical":        "用 split + vertical 属性",
@@ -185,7 +185,7 @@ func extractMygoConstructors(path string) ([]string, error) {
 		return nil, err
 	}
 	defer f.Close()
-	
+
 	var funcs []string
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
@@ -204,7 +204,7 @@ func extractMygoConstructors(path string) ([]string, error) {
 			}
 		}
 	}
-	
+
 	return funcs, scanner.Err()
 }
 
@@ -213,7 +213,7 @@ func TestPrintComponentList(t *testing.T) {
 	if !testing.Verbose() {
 		t.Skip("使用 -v 查看组件清单")
 	}
-	
+
 	fmt.Println("\n=== DSL 组件清单 ===")
 	for _, s := range specs {
 		tag := s.Tag

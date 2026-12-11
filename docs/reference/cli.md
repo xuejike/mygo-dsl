@@ -20,7 +20,7 @@ mygo-dsl-preview [选项] [目录]
 | `--capture <path>` | 渲染稳定后截图落盘 PNG（逻辑像素） | ✅ |
 | `--exit` | 截图完成后退出 | ✅ |
 | `--settle <ms>` | 截图前等待渲染稳定毫秒数，默认 500 | ✅ |
-| `--repeat <n>` | 列表 mock 行数 | 🚧 预留 |
+| `--repeat <n>` | 列表 mock 行数（默认 3） | ✅ |
 | `--components` | 列出已注册组件 | ✅ |
 
 示例：
@@ -51,6 +51,14 @@ mygo-dsl inspect <file.mgv...>  # 导出模板树 JSON（静态分析用）
 mygo-dsl check ui/settings.mgv ui/about.mgv
 # ui/settings.mgv: 校验通过
 ```
+
+选项：
+
+| 选项 | 说明 |
+|---|---|
+| `--schema <file.json>` | 按 JSON 里的 `vars`、`actions` 校验模板引用的变量、函数与动作 |
+| `--strict-props` | 把"组件未声明的属性"（含拼写错误）从警告升级为错误，推荐在 CI 中使用 |
+| `--lenient`、`--strict-ns` | 已废弃，无效果（保留以兼容旧脚本） |
 
 ::: warning 自定义组件的限制
 独立 CLI 进程只认识内置组件。宿主项目通过 `dsl.Register` 注册的自定义组件不在其中，含自定义组件的模板请在**宿主项目内**校验（例如写一个调用 `dsl.Load` 的测试，注册组件后再加载）。

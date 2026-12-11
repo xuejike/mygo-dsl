@@ -59,21 +59,33 @@ func init() {
 - 事件字段必须是**无参无返回值**的 `func()`；
 - 触发时恢复声明处的作用域（`v-for` 变量可用）。
 
-::: tip 事件异步分发与线程契约
-事件触发时，参数求值（包括 `v-for` 变量）在 **UI 线程**中完成，然后动作在**独立协程**中执行，避免阻塞 UI 主线程。动作完成（无论成功或出错）后自动请求 UI 重绘，宿主无需手动调用 `Window.Invalidate()`。
+::: tip 事件分发与线程契约
+事件触发时，参数求值（包括 `v-for` 变量）在 **UI 线程**中完成。动作的执行线程取决于配置：
 
-**线程分工契约**：
+- **配置了 `WithWindow`**：动作在**主线程**执行（通过 `RunOnMain`），可直接修改 UI 状态。
+- **未配置 `WithWindow`**：动作在**独立协程**中执行，避免阻塞 UI 主线程。
+
+动作完成（无论成功或出错）后自动请求 UI 重绘，宿主无需手动调用 `Window.Invalidate()`。
+
+**线程分工**：
 - **UI 线程**：渲染、作用域恢复、参数求值、状态提交、重绘
-- **动作协程**：数据处理（网络、IO、计算等）
+- **动作协程**（仅未配置 `WithWindow` 时）：数据处理（网络、IO、计算等）
 
 **状态修改规则**：
-- 动作中修改 UI 可见状态（ViewModel 字段）须经 `Window.Update(func())` 或 `mygo.RunOnMain(func())` 回到主线程
+- 配置 `WithWindow` 时，动作可直接修改 ViewModel 字段
+- 未配置 `WithWindow` 时，动作中修改 UI 可见状态须经 `Window.Update(func())` 或 `mygo.RunOnMain(func())` 回到主线程
 - DSL 内置动作（如 `toggle`）在配置了 `WithWindow` 时自动通过主线程钩子提交
-- **禁止**在 UI 线程同步等待动作结果（会死锁）
+- **禁止**在 UI 线程同步等待动作结果（可能死锁）
 
 ```go
+// 配置 WithWindow 时：动作在主线程执行
 func (vm *VM) SaveData() {
-    // 这个动作在协程中执行，不会阻塞 UI
+    // 可直接修改 ViewModel
+    vm.Result = "saved"
+}
+
+// 未配置 WithWindow 时：动作在协程中执行
+func (vm *VM) SaveData() {
     result := slowNetworkCall()  // 耗时操作
     
     // 更新 UI 需要回到主线程

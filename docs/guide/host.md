@@ -57,8 +57,9 @@ host.RegisterBuiltinFunctions()
 | `range(n)` | 生成 `[0, 1, ..., n-1]`，常用于 `v-for` |
 | `len(x)` | 切片/数组/映射/字符串长度 |
 
-::: warning
-`range` / `len` 不是默认注册的，需要显式调用 `RegisterBuiltinFunctions()`（或自行 `host.Func` 注册同名函数）。
+::: tip P0-4 修复
+`range` / `len` / `t` / `icon` 现在是**内置函数**，无需 Host 注册即可使用。
+`RegisterBuiltinFunctions()` 仍可用于显式注册（兼容旧代码）。
 :::
 
 ## 图标与图片
@@ -105,11 +106,12 @@ host.Func("formatSize", func(args []any) (any, error) { // 函数：{{ formatSiz
 ## 主题注册
 
 ```go
-host.Theme("dark", func() { /* 应用深色主题 */ })
+host.Theme("dark", func(c *ui.Context) { /* 应用深色主题 */ })
 ```
 
 ::: tip 当前状态
-主题注册接口已预留；模板 `theme` 属性目前统一应用内置 onevra 主题。
+主题注册接口已实现，模板 `theme` 属性通过 `theme` 变量访问当前主题 token。
+主题需要扩展库注册（核心库不内置第三方主题）。
 :::
 
 ## 依赖注入：WithProvide

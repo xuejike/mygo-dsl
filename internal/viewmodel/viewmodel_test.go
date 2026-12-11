@@ -2,6 +2,7 @@ package viewmodel
 
 import (
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -230,5 +231,52 @@ func TestAutoChangeNotification(t *testing.T) {
 	changed = b.CheckChanges(boundFields)
 	if len(changed) != 0 {
 		t.Errorf("未修改不应触发回调，得到 %v", changed)
+	}
+}
+
+type bindBase struct {
+	Title string
+}
+
+func (b *bindBase) Hello() {}
+
+type bindEmbedVM struct {
+	bindBase2
+	*bindBase
+	Count int
+}
+
+type bindBase2 struct{ Name string }
+
+func TestBindFlattensEmbeddedStruct(t *testing.T) {
+	vm := &bindEmbedVM{bindBase: &bindBase{Title: "t"}}
+	b, errs := Bind(vm, "v")
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	for _, name := range []string{"count", "title"} {
+		if _, ok := b.Fields[name]; !ok {
+			t.Errorf("应有字段 %q，实际 %v", name, b.FieldNames())
+		}
+	}
+}
+
+type lockedVM struct {
+	sync.Mutex
+	N int
+}
+
+func TestBindSkipsLockerMethods(t *testing.T) {
+	b, errs := Bind(&lockedVM{}, "v")
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	for _, n := range []string{"lock", "unlock", "tryLock"} {
+		if _, ok := b.Actions[n]; ok {
+			t.Errorf("不应暴露 %s", n)
+		}
+	}
+	if _, ok := b.Fields["n"]; !ok {
+		t.Error("应保留字段 n")
 	}
 }

@@ -217,11 +217,11 @@ func (b *Button) OnClick() *Button { return b }`,
 func TestExcludedList(t *testing.T) {
 	// 验证排除列表包含预期的构造函数
 	mustExclude := []string{
-		"NativeView", "WebView", "Video",       // 平台对象
-		"ColumnBase", "RowBase", "ButtonBase",   // Base 构造
-		"Stack", "Overlay", "Themed",            // 不适合声明式
-		"BackButton", "ForwardButton",           // 导航按钮
-		"NewRecorder", "NewTester",              // 测试工具
+		"NativeView", "WebView", "Video", // 平台对象
+		"ColumnBase", "RowBase", "ButtonBase", // Base 构造
+		"Stack", "Overlay", "Themed", // 不适合声明式
+		"BackButton", "ForwardButton", // 导航按钮
+		"NewRecorder", "NewTester", // 测试工具
 	}
 	for _, name := range mustExclude {
 		if !excluded[name] {
@@ -252,7 +252,9 @@ func TestToKebabCase(t *testing.T) {
 		{"PrimaryButton", "primary-button"},
 		{"NumberInput", "number-input"},
 		{"AlertDialog", "alert-dialog"},
-		{"HTML", "h-t-m-l"}, // 每个大写字符前加 -
+		{"HTML", "html"},                       // P2 修复：缩写词不再逐字母加杠
+		{"URLParser", "url-parser"},            // P2 修复：缩写+单词
+		{"XMLHttpRequest", "xml-http-request"}, // P2 修复：多缩写
 		{"text", "text"},
 		{"", ""},
 	}

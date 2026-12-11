@@ -62,7 +62,7 @@ func TestMygoComponentsRender(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fsys := fstest.MapFS{"t.mgv": &fstest.MapFile{Data: []byte(tt.src)}}
-			doc, err := Load(fsys, []string{"t.mgv"})
+			doc, err := Load(fsys, []string{"t.mgv"}, WithLenient())
 			if err != nil {
 				t.Fatalf("加载失败: %v", err)
 			}
@@ -107,7 +107,7 @@ func TestMenuButtonComponent(t *testing.T) {
   </menu-button>
 </template>`
 	fsys := fstest.MapFS{"t.mgv": &fstest.MapFile{Data: []byte(src)}}
-	doc, err := Load(fsys, []string{"t.mgv"})
+	doc, err := Load(fsys, []string{"t.mgv"}, WithLenient())
 	if err != nil {
 		t.Fatalf("加载失败: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestAlertDialogComponent(t *testing.T) {
   <alert-dialog title="确认" message="确定删除？" :buttons="['取消','确定']" @choose="onChoose" />
 </template>`
 	fsys := fstest.MapFS{"t.mgv": &fstest.MapFile{Data: []byte(src)}}
-	doc, err := Load(fsys, []string{"t.mgv"})
+	doc, err := Load(fsys, []string{"t.mgv"}, WithLenient())
 	if err != nil {
 		t.Fatalf("加载失败: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestTableComponent(t *testing.T) {
   </table>
 </template>`
 	fsys := fstest.MapFS{"t.mgv": &fstest.MapFile{Data: []byte(src)}}
-	doc, err := Load(fsys, []string{"t.mgv"})
+	doc, err := Load(fsys, []string{"t.mgv"}, WithLenient())
 	if err != nil {
 		t.Fatalf("加载失败: %v", err)
 	}

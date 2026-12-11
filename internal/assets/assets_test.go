@@ -122,3 +122,29 @@ func containsSubstr(s, substr string) bool {
 	}
 	return false
 }
+
+// ReferencedSVGs 只加载被 Resolve 引用过的 SVG，不遍历整个文件系统。
+func TestReferencedSVGsOnlyLoadsReferenced(t *testing.T) {
+	fsys := fstest.MapFS{
+		"v/a.mgv":       {Data: []byte("x")},
+		"v/icons/a.svg": {Data: []byte("<svg/>")},
+		"v/icons/b.svg": {Data: []byte("<svg/>")},
+	}
+	m := New(fsys)
+	if _, err := m.Resolve("./icons/a.svg", "v/a.mgv"); err != nil {
+		t.Fatal(err)
+	}
+	got := m.ReferencedSVGs()
+	if len(got) != 1 || got["v/icons/a.svg"] == nil {
+		t.Fatalf("应只包含被引用的 a.svg，实际 %v", got)
+	}
+	if _, ok := m.OpenSVG("v/icons/b.svg"); !ok {
+		t.Error("OpenSVG 应能按需读取合法 SVG 路径")
+	}
+	if _, ok := m.OpenSVG("../x.svg"); ok {
+		t.Error("OpenSVG 应拒绝非法路径")
+	}
+	if _, ok := m.OpenSVG("v/a.mgv"); ok {
+		t.Error("OpenSVG 应拒绝非 svg 扩展名")
+	}
+}

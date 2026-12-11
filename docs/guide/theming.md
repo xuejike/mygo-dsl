@@ -2,15 +2,20 @@
 
 ## 应用主题
 
-`<template>` 声明 `theme` 属性后，渲染该视图时自动应用内置 [onevra](https://github.com/oneo-me/onevra) 主题：
+`<template>` 声明 `theme` 属性后，渲染该视图时应用指定主题：
 
 ```vue
-<template name="settings" theme="onevra">
+<template name="settings" theme="default">
   ...
 </template>
 ```
 
 主题提供统一的配色、圆角、间距与字号 token，随深色/浅色模式切换。
+
+::: tip 主题来源
+核心库不内置第三方主题。主题需要扩展库注册（如 onevra 主题扩展）。
+未注册的主题名会导致 Load 期报错。
+:::
 
 ## 颜色写法
 
@@ -71,5 +76,5 @@ theme.font              // 字体
 ```
 
 ::: tip
-建议所有视图都声明 `theme="onevra"`，确保配色、间距、圆角等 token 与组件库风格一致，并随深色/浅色模式正确切换。
+建议所有视图都声明 `theme` 属性，确保配色、间距、圆角等 token 与组件库风格一致，并随深色/浅色模式正确切换。
 :::

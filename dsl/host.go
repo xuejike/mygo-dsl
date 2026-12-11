@@ -2,6 +2,7 @@ package dsl
 
 import (
 	"fmt"
+	"log"
 	"reflect"
 	"sort"
 	"strings"
@@ -17,15 +18,15 @@ import (
 // Host 是宿主注册表，管理不属于 ViewModel 的能力。
 // 所有注册方法线程安全（支持渲染期懒注册）。
 type Host struct {
-	mu           sync.RWMutex
-	translate    func(key string, args ...any) string
-	themes       map[string]func(*ui.Context)
-	icons        map[string]any // name -> *ui.SVG
-	images       map[string]any // name -> func(i int) *ui.Bitmap
-	components   []*schema.Component
-	vars         map[string]any
-	actions      map[string]func(args []any) error
-	functions    map[string]func(args []any) (any, error)
+	mu         sync.RWMutex
+	translate  func(key string, args ...any) string
+	themes     map[string]func(*ui.Context)
+	icons      map[string]any // name -> *ui.SVG
+	images     map[string]any // name -> func(i int) *ui.Bitmap
+	components []*schema.Component
+	vars       map[string]any
+	actions    map[string]func(args []any) error
+	functions  map[string]func(args []any) (any, error)
 }
 
 // colorType 缓存 ui.Color 类型，用于自定义组件颜色字段识别。
@@ -34,12 +35,12 @@ var colorType = reflect.TypeOf(ui.Color{})
 // NewHost 创建宿主注册表。
 func NewHost() *Host {
 	return &Host{
-		themes:        make(map[string]func(*ui.Context)),
-		icons:         make(map[string]any),
-		images:        make(map[string]any),
-		vars:          make(map[string]any),
-		actions:       make(map[string]func(args []any) error),
-		functions:     make(map[string]func(args []any) (any, error)),
+		themes:    make(map[string]func(*ui.Context)),
+		icons:     make(map[string]any),
+		images:    make(map[string]any),
+		vars:      make(map[string]any),
+		actions:   make(map[string]func(args []any) error),
+		functions: make(map[string]func(args []any) (any, error)),
 	}
 }
 
@@ -188,11 +189,13 @@ func (h *Host) Image(name string, fn any) {
 	h.images[name] = fn
 }
 
-// Components 注册组件（用于测试隔离）。
-// H3 修复：添加未实现警告。
+// Components 曾用于测试隔离注册组件，现为空操作。
+//
+// Deprecated: 请使用 dsl.Register / dsl.TryRegister 注册 Go 组件。
 func (h *Host) Components(components ...any) {
-	// TODO: 实现 schema.Component 注册
-	// 当前为空实现，仅保留 API 兼容性
+	if len(components) > 0 {
+		log.Printf("[mygo-dsl] Host.Components 已废弃且不生效，请改用 dsl.Register")
+	}
 }
 
 // Bind 手动注册变量。
@@ -231,8 +234,8 @@ func (h *Host) Func(name string, fn func(args []any) (any, error)) error {
 // 全局组件注册表
 
 var (
-	globalMu       sync.RWMutex
-	globalRegistry = schema.NewRegistry()
+	globalMu         sync.RWMutex
+	globalRegistry   = schema.NewRegistry()
 	globalPrototypes = make(map[string]any) // 标签 -> 组件原型
 )
 
@@ -300,7 +303,7 @@ func TryRegister(prototype any, opts ...RegisterOption) error {
 		Tag:   tag,
 		Props: make(map[string]*schema.Prop),
 	}
-	
+
 	t := reflect.TypeOf(prototype)
 	if t.Kind() == reflect.Ptr {
 		t = t.Elem()
@@ -342,11 +345,16 @@ func TryRegister(prototype any, opts ...RegisterOption) error {
 			}
 		}
 	}
-	
-	// 存储原型供渲染时使用
+
+	// 先注册到 schema，成功后再存储原型
+	if err := globalRegistry.AddHostComponent(comp); err != nil {
+		return err
+	}
+
+	// P1-9 修复：仅在注册成功后存储原型，避免污染全局注册表
 	globalPrototypes[tag] = prototype
-	
-	return globalRegistry.AddHostComponent(comp)
+
+	return nil
 }
 
 // getCustomComponentPrototypes 返回全部自定义组件原型。
@@ -366,7 +374,7 @@ func goTypeToSchemaType(t reflect.Type) schema.PropType {
 	if t == colorType {
 		return schema.TypeColor
 	}
-	
+
 	switch t.Kind() {
 	case reflect.String:
 		return schema.TypeString
@@ -398,11 +406,11 @@ func goTypeToSchemaType(t reflect.Type) schema.PropType {
 	}
 }
 
-// RegisterFunc 注册函数式组件。
-// H3 修复：添加未实现警告。
+// RegisterFunc 曾计划支持函数式组件，目前未实现，调用只会打印提示。
+//
+// Deprecated: 请使用 dsl.Register 注册结构体组件。
 func RegisterFunc(name string, fn any) {
-	// TODO: 实现函数式组件注册
-	// 当前为空实现，仅保留 API 兼容性
+	log.Printf("[mygo-dsl] RegisterFunc(%q) 尚未实现，组件未注册；请改用 dsl.Register", name)
 }
 
 // ListComponents 列出全部已注册组件（核心、扩展库与宿主 Go 组件，按标签升序）。

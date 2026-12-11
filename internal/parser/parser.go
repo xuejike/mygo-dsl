@@ -30,12 +30,12 @@ type Template struct {
 
 // Component 表示一个 <component name props emits> 模板内组件声明。
 type Component struct {
-	Pos    Pos
-	Name   string            // 短名（不含命名空间前缀）
-	Props  []ComponentProp   // 属性声明
-	Emits  []string          // 事件声明
-	Logic  bool              // 是否声明 logic（有状态组件）
-	Root   *Node             // 组件模板内容
+	Pos   Pos
+	Name  string          // 短名（不含命名空间前缀）
+	Props []ComponentProp // 属性声明
+	Emits []string        // 事件声明
+	Logic bool            // 是否声明 logic（有状态组件）
+	Root  *Node           // 组件模板内容
 }
 
 // ComponentProp 表示组件的属性声明。

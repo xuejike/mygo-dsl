@@ -8,11 +8,11 @@ import (
 )
 
 var (
-	user32Display              = windows.NewLazySystemDLL("user32.dll")
-	procSetForegroundWindow    = user32Display.NewProc("SetForegroundWindow")
-	procBringWindowToTop       = user32Display.NewProc("BringWindowToTop")
-	procGetWindowThreadProcId  = user32Display.NewProc("GetWindowThreadProcessId")
-	procAttachThreadInputDisp  = user32Display.NewProc("AttachThreadInput")
+	user32Display               = windows.NewLazySystemDLL("user32.dll")
+	procSetForegroundWindow     = user32Display.NewProc("SetForegroundWindow")
+	procBringWindowToTop        = user32Display.NewProc("BringWindowToTop")
+	procGetWindowThreadProcId   = user32Display.NewProc("GetWindowThreadProcessId")
+	procAttachThreadInputDisp   = user32Display.NewProc("AttachThreadInput")
 	procGetForegroundWindowDisp = user32Display.NewProc("GetForegroundWindow")
 
 	kernel32Display            = windows.NewLazySystemDLL("kernel32.dll")

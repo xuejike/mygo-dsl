@@ -8,14 +8,14 @@
 go get github.com/xuejike/mygo-dsl
 ```
 
-要求 Go 1.27+。依赖 [mygo](https://github.com/egoist/mygo) UI 框架与 [onevra](https://github.com/oneo-me/onevra) 组件库，会自动拉取。
+要求 Go 1.27+。依赖 [mygo](https://github.com/egoist/mygo) UI 框架，会自动拉取。
 
 ## 第一步：写模板
 
 新建 `ui/settings.mgv`：
 
 ```vue
-<template name="settings" theme="onevra">
+<template name="settings">
   <column padding="20" gap="14" fill>
     <text font-size="18">设置</text>
     <switch v-model="autoStart" label="开机自启" />
@@ -67,27 +67,29 @@ func (vm *SettingsVM) Search() { fmt.Println("搜索", vm.Query) }
 func (vm *SettingsVM) OnQueryChanged() { fmt.Println("query 变了:", vm.Query) }
 
 func main() {
-    // 创建窗口
-    w := mygo.NewWindow(mygo.WindowOptions{
-        Title:  "设置",
-        Width:  680,
-        Height: 480,
-    })
-
-    // 加载 DSL 文档，传入 WithWindow 接线主线程钩子
+    // 加载 DSL 文档
     doc, err := dsl.Load(uiFS, []string{"ui/settings.mgv"},
         dsl.WithViewModel("settings", &SettingsVM{}),
-        dsl.WithWindow(w))  // 自动接线 RunOnMain 与 Invalidate
+    )
     if err != nil {
         panic(err) // Load 阶段集中报出全部语法/校验错误
     }
 
-    // 设置窗口内容
-    w.SetContent(ui.View(func(c *ui.Context) {
-        doc.Render(c, "settings") // 每帧调用
-    }))
-    w.Show()
-    mygo.App.Run()
+    // 窗口必须在应用就绪后创建（App.WhenReady），直接在 main 里 NewWindow 会 panic
+    mygo.App.WhenReady(func() {
+        w := mygo.NewWindow(mygo.WindowOptions{
+            Title:  "设置",
+            Width:  600,
+            Height: 500,
+            Content: ui.View(func(c *ui.Context) {
+                doc.Render(c, "settings") // 每帧调用
+            }),
+        })
+        w.Show()
+    })
+    if err := mygo.App.Run(); err != nil {
+        panic(err)
+    }
 }
 ```
 

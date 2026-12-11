@@ -27,9 +27,9 @@ type config struct {
 	theme   string
 	mock    string
 	view    string
-	repeat  int    // PR3 修复：添加未使用警告
+	repeat  int // 列表 mock 行数
 	provide []any
-	gallery bool // 画廊模式
+	gallery bool          // 画廊模式
 	capture string        // 截图输出路径（空表示不截图）
 	exit    bool          // 截图完成后退出
 	settle  time.Duration // 截图前等待渲染稳定的时长
@@ -81,6 +81,15 @@ func WithExit() Option {
 	return func(c *config) { c.exit = true }
 }
 
+// WithRepeat 设置列表型 mock 值（v-for）的展开行数，默认 3。
+func WithRepeat(n int) Option {
+	return func(c *config) {
+		if n >= 0 {
+			c.repeat = n
+		}
+	}
+}
+
 // WithSettle 设置截图前等待渲染稳定的时长（默认 500ms）。
 func WithSettle(d time.Duration) Option {
 	return func(c *config) { c.settle = d }
@@ -98,7 +107,7 @@ type previewState struct {
 	showBorders bool
 	dir         string
 	cfg         *config
-	emitLog     []string // 画廊模式下的 emit 记录
+	emitLog     []string     // 画廊模式下的 emit 记录
 	win         *mygo.Window // 窗口引用，用于 auto-height 适配
 }
 
@@ -146,10 +155,10 @@ func Run(opts ...Option) {
 	mygo.App.WhenReady(func() {
 		var w *mygo.Window
 		w = mygo.NewWindow(mygo.WindowOptions{
-			Title:    "DSL Preview",
-			Width:    cfg.size[0],
-			Height:   cfg.size[1],
-			Content:  ui.View(func(c *ui.Context) {
+			Title:  "DSL Preview",
+			Width:  cfg.size[0],
+			Height: cfg.size[1],
+			Content: ui.View(func(c *ui.Context) {
 				// 快照 doc/view 避免持锁渲染（PR1）
 				state.mu.RLock()
 				doc := state.doc
@@ -234,7 +243,7 @@ func (s *previewState) load() {
 	fsys := os.DirFS(dir)
 	var loadOpts []dsl.LoadOption
 	// 宽松 + 占位：未知组件（如未导入扩展库的 onevra: 标签）画占位框而不是加载失败
-	loadOpts = append(loadOpts, dsl.WithLenient(), dsl.WithPlaceholders())
+	loadOpts = append(loadOpts, dsl.WithLenient(), dsl.WithPlaceholders(), dsl.WithMockRepeat(cfg.repeat))
 	for _, p := range cfg.provide {
 		loadOpts = append(loadOpts, dsl.WithProvide(p))
 	}

@@ -11,7 +11,7 @@ func TestImageHandleSrcMutualExclusion(t *testing.T) {
   <image src="./test.png" handle="avatar" />
 </template>`
 	fsys := fstest.MapFS{
-		"v.mgv":     {Data: []byte(src)},
+		"v.mgv":    {Data: []byte(src)},
 		"test.png": {Data: []byte("fake png")},
 	}
 

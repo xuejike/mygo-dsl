@@ -139,7 +139,7 @@ var reserved = map[string]bool{
 // 建议：Override 是进程级、加载期使用，避免在运行期动态修改。
 var (
 	mu         sync.RWMutex
-	namespaces = map[string]bool{}            // 已声明的扩展命名空间
+	namespaces = map[string]bool{}             // 已声明的扩展命名空间
 	specs      = map[string]map[string]*Spec{} // ns -> tag -> spec（基础层）
 	overrides  = map[string]map[string]*Spec{} // ns -> tag -> spec（compat 覆盖层）
 )

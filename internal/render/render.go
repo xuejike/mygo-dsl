@@ -10,251 +10,81 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xuejike/mygo-dsl/dsl/ext"
-	"github.com/xuejike/mygo-dsl/internal/expr"
 	"github.com/xuejike/mygo-dsl/internal/parser"
 	"github.com/xuejike/mygo-dsl/internal/reflectmeta"
 	"github.com/xuejike/mygo-dsl/internal/schema"
-	"github.com/xuejike/mygo-dsl/internal/viewmodel"
+	"github.com/xuejike/mygo-dsl/internal/strutil"
 )
-
-// Resolver 提供渲染时的标识符解析。
-type Resolver interface {
-	expr.Context
-	CallAction(name string, args []any) error
-	SetField(name string, val any) error
-}
-
-// ScopedResolver 是有状态组件的可选接口。
-// 声明了 logic 的组件需要 Resolver 实现此接口。
-type ScopedResolver interface {
-	// Mount 在组件首次出现时调用。id 是组件实例的唯一标识。
-	Mount(id string)
-	// Props 在组件 props 改变时调用。
-	Props(id string, props map[string]any)
-	// Unmount 在组件不再出现时调用。
-	Unmount(id string)
-	// Scope 返回组件实例的作用域，用于路由变量和动作。
-	Scope(id string) expr.Context
-}
-
-// View 表示一个已编译的视图。
-type View struct {
-	Name       string
-	Theme      string
-	AutoHeight bool // 窗体高度自适应内容
-	Root       *Node
-}
-
-// Node 表示一个已编译的渲染节点。
-type Node struct {
-	Pos            Pos
-	Tag            string
-	Attrs          map[string]*Attr
-	Children       []*Node
-	Text           string
-	Interpolations []*Interpolation
-	VIf            expr.Expr
-	VElseIf        expr.Expr
-	IsElse         bool
-	VFor           *VFor
-	VModels        []*VModelBinding
-	// 模板内组件
-	IsTemplateComp bool
-	TemplateRoot   *Node              // 展开后的组件模板
-	TemplateProps  map[string]expr.Expr // props 名字到表达式
-	TemplateEmits  map[string]string    // emit 名字到使用处动作
-	TemplateSlot   *Node              // 使用处传入的子节点（替换 <slot />）
-	// 组件 id
-	ID        string   // 静态 id
-	IDExpr    expr.Expr // 动态 id 表达式
-}
-
-// Pos 是源文件位置的别名（保持内部引用简洁）。
-type Pos = parser.Pos
-
-// VModelBinding 是一个已编译的 v-model 绑定。
-// Name 为空表示无参 v-model，非空表示 v-model:name。
-type VModelBinding struct {
-	Pos   parser.Pos
-	Name  string
-	Field string
-}
-
-// Attr 表示一个已编译的属性。
-type Attr struct {
-	Pos         parser.Pos
-	Name        string
-	Value       string // 静态值
-	Converted   any    // 类型转换后的静态值
-	IsDynamic   bool
-	Expr        expr.Expr
-	IsEvent     bool
-	EventAction string
-	ResolvedSrc string // 静态资源解析后的路径
-	// 事件参数加载期预编译字段（D5）
-	// EventName 是动作名称（如 "remove"），在 compileAttr 期从 EventAction 解析。
-	EventName string
-	// EventArgExprs 是预编译的参数表达式列表；空切片表示无参数或纯运行时参数。
-	// 触发路径只对预编译表达式求值，不再做字符串解析或编译。
-	EventArgExprs []expr.Expr
-}
-
-// Interpolation 表示一个文本插值。
-type Interpolation struct {
-	Expr        expr.Expr
-	Raw         string
-	Placeholder string // 编译期预计算的 "{{...}}" 占位串，避免每帧拼接
-}
-
-// VFor 表示 v-for 指令。
-type VFor struct {
-	Var   string
-	Index string
-	Item  string
-	Expr  expr.Expr
-}
-
-// Shortcut 表示一个已编译的快捷键。
-type Shortcut struct {
-	Mod      string
-	Key      string
-	Global   bool
-	Action   string
-	WhenExpr expr.Expr
-	// 加载期预解析结果，避免每帧重复字符串解析与闭包分配
-	Mods    ui.Modifiers
-	KeyCode ui.Key
-	fn      func()
-	// 事件参数加载期预编译字段（D5）
-	// ActionName 是动作名称（如 "save"），在 compileShortcut 期从 Action 解析。
-	ActionName string
-	// ActionArgExprs 是预编译的参数表达式列表；空切片表示无参数。
-	ActionArgExprs []expr.Expr
-}
 
 // Renderer 管理渲染过程。
 type Renderer struct {
-	views        map[string]*View
-	shortcuts    []*Shortcut
-	registry     *schema.Registry
-	resolver     Resolver
-	scope        scopeStack
-	errSeen      map[string]bool // 去重运行时错误
-	errMu        sync.Mutex      // 保护 errSeen 的并发访问（UI 线程与动作协程）
-	svgCache     map[string]*ui.SVG // 缓存已加载的 SVG
-	host         HostAccess         // 宿主提供的图标、翻译等
-	customComps  map[string]any     // 自定义组件原型
-	theme        *ui.Theme          // 当前帧主题，供 theme 变量与静态色名解析
-	placeholders bool               // 未知组件画占位框（预览用）
-	templateComps map[string]*TemplateComponent // 模板内组件
-	idRegistry   map[string]*Handle             // 运行时 ID 注册表
-	idDuplicates map[string]bool                // 已记录的重复动态 ID（只记录一次）
-	overrides    map[string]map[string]any      // 覆盖层：id -> prop -> value
-	prevFrameIDs map[string]bool                // 上一帧存在的 ID（用于抖动保护）
-	translateCache map[string]string             // 无参数翻译缓存（locale:key -> text）
-	lastLocale   string                          // 上一帧的语言（用于清空缓存）
-	contentSizes map[string][2]float32           // 视图名 -> [宽度, 高度]，上一帧测量值
-	heightDirty  map[string]bool                 // 视图名 -> 是否需要重新测量高度
+	views              map[string]*View
+	shortcuts          []*Shortcut
+	registry           *schema.Registry
+	resolver           Resolver            // 当前帧活跃 resolver（Render 时按视图切换）
+	resolvers          map[string]Resolver // 按视图名索引的 resolver 表（P0-2 修复）
+	scope              scopeStack
+	errSeen            map[string]bool               // 去重运行时错误
+	errMu              sync.Mutex                    // 保护 errSeen 的并发访问（UI 线程与动作协程）
+	svgCache           map[string]*ui.SVG            // 缓存已加载的 SVG
+	host               HostAccess                    // 宿主提供的图标、翻译等
+	customComps        map[string]any                // 自定义组件原型
+	theme              *ui.Theme                     // 当前帧主题，供 theme 变量与静态色名解析
+	placeholders       bool                          // 未知组件画占位框（预览用）
+	templateComps      map[string]*TemplateComponent // 模板内组件
+	slotStack          []slotFrame                   // 模板组件使用处子节点栈（供 <slot /> 渲染）
+	componentResolvers map[string]OwnerResolver      // 模板组件独立 ViewModel（组件名 -> resolver）
+	idRegistry         map[string]*Handle            // 运行时 ID 注册表
+	idByView           map[string]map[string]bool    // 按视图索引的 ID 集合（P1-4 修复）
+	idDuplicates       map[string]bool               // 已记录的重复动态 ID（只记录一次）
+	overrides          map[string]map[string]any     // 覆盖层：id -> prop -> value
+	prevFrameIDs       map[string]bool               // 上一帧存在的 ID（用于抖动保护）
+	translateCache     map[string]string             // 无参数翻译缓存（locale:key -> text）
+	lastLocale         string                        // 上一帧的语言（用于清空缓存）
+	contentSizes       map[string][2]float32         // 视图名 -> [宽度, 高度]，上一帧测量值
+	heightDirty        map[string]bool               // 视图名 -> 是否需要重新测量高度
 	// 渲染树指纹：用于检测渲染树是否变化
-	renderFingerprint map[string]uint64          // 视图名 -> 当前帧指纹
-	prevFingerprint   map[string]uint64          // 视图名 -> 上一帧指纹
-	curFingerprint    uint64                     // 当前渲染中的指纹累加器
-	fingerprintActive bool                       // 是否正在收集指纹
-}
-
-// TemplateComponent 是模板内组件的编译结果。
-type TemplateComponent struct {
-	Name  string
-	Props []string // prop 名字列表
-	Emits []string // emit 名字列表
-	Logic bool     // 是否有状态组件
-	Root  *Node    // 组件模板
-}
-
-// HostAccess 提供渲染期宿主能力。
-type HostAccess struct {
-	Icons  map[string]*ui.SVG // 命名图标
-	Images map[string]func(int) *ui.Bitmap
-	// Bitmap 按 handle 名字实时查找宿主注册的位图（<image :handle> / <avatar :handle>）。
-	// 实时查找而非快照：宿主可在渲染期懒注册图标。nil 时 handle 解析为 nil。
-	Bitmap func(name string) *ui.Bitmap
-	SVGs   map[string][]byte // 嵌入的 SVG 文件内容
-	Provide []any            // 宿主依赖注入对象（WithProvide）
-	Themes map[string]func(*ui.Context) // <template theme> 可用的主题
-	Catalog interface{} // 消息目录（*dsl.Catalog），用于 t() 函数
-	Translate func(key string, args ...any) string // 宿主翻译函数，作为回退
-	// RunOnMain 同步提交函数到 UI 线程执行。
-	// 已在 UI 线程则立即执行；nil 时原地执行（无头/测试退化）。
-	// 用于 DSL 自有状态写回（如内置 toggle）的线程安全提交。
-	RunOnMain func(fn func())
-	// Refresh 线程安全请求 UI 重绘。
-	// 动作协程结束（含出错）后调用，宿主无需手动刷新。
-	// nil 时静默忽略。典型实现为 mygo.Window.Invalidate。
-	Refresh func()
-}
-
-// colorType 缓存 ui.Color 类型，用于自定义组件颜色字段识别。
-var colorType = reflect.TypeOf(ui.Color{})
-
-// scope 是渲染作用域中的一个变量绑定。
-type scope struct {
-	name  string
-	value any
-}
-
-// scopeStack 是渲染期的作用域栈，避免每节点分配 map。
-type scopeStack struct {
-	data  []scope
-	spans []int // 每层 push 的起始位置
-}
-
-func (s *scopeStack) push() {
-	s.spans = append(s.spans, len(s.data))
-}
-
-func (s *scopeStack) pop() {
-	if len(s.spans) == 0 {
-		return
-	}
-	top := s.spans[len(s.spans)-1]
-	s.data = s.data[:top]
-	s.spans = s.spans[:len(s.spans)-1]
-}
-
-func (s *scopeStack) set(name string, value any) {
-	s.data = append(s.data, scope{name: name, value: value})
-}
-
-func (s *scopeStack) get(name string) (any, bool) {
-	for i := len(s.data) - 1; i >= 0; i-- {
-		if s.data[i].name == name {
-			return s.data[i].value, true
-		}
-	}
-	return nil, false
+	renderFingerprint map[string]uint64      // 视图名 -> 当前帧指纹
+	prevFingerprint   map[string]uint64      // 视图名 -> 上一帧指纹
+	curFingerprint    uint64                 // 当前渲染中的指纹累加器
+	fingerprintActive bool                   // 是否正在收集指纹
+	currentView       string                 // 当前渲染的视图名（P0-2 修复）
+	scoped            scopedState            // logic 组件实例的生命周期状态
+	forPath           []int                  // 当前 v-for 下标路径（生成 logic 组件实例 id）
+	builtinFuncs      map[string]builtinFunc // 内置函数表（P0-4 修复）
 }
 
 // New 创建渲染器。
-func New(views map[string]*View, shortcuts []*Shortcut, reg *schema.Registry, resolver Resolver, host HostAccess, customComps map[string]any) *Renderer {
+// resolvers 是按视图名索引的 resolver 表（P0-2 修复）；
+// defaultResolver 是回退 resolver（用于无视图匹配时，如 logic 组件检查）。
+func New(views map[string]*View, shortcuts []*Shortcut, reg *schema.Registry, defaultResolver Resolver, host HostAccess, customComps map[string]any) *Renderer {
 	return &Renderer{
 		views:          views,
 		shortcuts:      shortcuts,
 		registry:       reg,
-		resolver:       resolver,
+		resolver:       defaultResolver,
+		resolvers:      make(map[string]Resolver),
 		errSeen:        make(map[string]bool),
 		svgCache:       make(map[string]*ui.SVG),
 		host:           host,
 		customComps:    customComps,
 		idRegistry:     make(map[string]*Handle),
+		idByView:       make(map[string]map[string]bool),
 		idDuplicates:   make(map[string]bool),
 		overrides:      make(map[string]map[string]any),
 		prevFrameIDs:   make(map[string]bool),
 		translateCache: make(map[string]string),
+		builtinFuncs:   make(map[string]builtinFunc),
 	}
+}
+
+// SetResolvers 设置按视图名索引的 resolver 表（P0-2 修复）。
+// 必须在首次 Render 前调用。
+func (r *Renderer) SetResolvers(resolvers map[string]Resolver) {
+	r.resolvers = resolvers
 }
 
 // EnablePlaceholders 让未知组件渲染占位框而不是记录错误（预览用）。
@@ -265,303 +95,9 @@ func (r *Renderer) SetTemplateComponents(comps map[string]*TemplateComponent) {
 	r.templateComps = comps
 }
 
-// Handle 是渲染后通过 id 查找到的组件句柄。
-type Handle struct {
-	id       string
-	tag      string
-	node     *Node
-	renderer *Renderer
-	exists   bool // 是否在当前帧渲染过
-	// 快照数据（每帧更新）
-	props    map[string]any    // 已求值的属性
-	values   map[string]any    // v-model 值
-	rect     Rect              // 位置与大小
-	state    ComponentState    // 组件状态
-}
-
-// Rect 是组件在窗口内的位置与大小。
-type Rect struct {
-	X, Y, Width, Height float32
-}
-
-// ComponentState 是组件的状态。
-type ComponentState struct {
-	Hovered  bool
-	Focused  bool
-	Pressed  bool
-	Disabled bool
-	Visible  bool
-}
-
-// Tag 返回组件的标签名。
-func (h *Handle) Tag() string {
-	if h == nil || !h.exists {
-		return ""
-	}
-	return h.tag
-}
-
-// Exists 返回组件是否在当前帧渲染过。
-func (h *Handle) Exists() bool {
-	if h == nil {
-		return false
-	}
-	return h.exists
-}
-
-// Prop 返回上一帧已求值的属性值。
-func (h *Handle) Prop(name string) (any, bool) {
-	if h == nil || !h.exists {
-		return nil, false
-	}
-	if h.props == nil {
-		return nil, false
-	}
-	val, ok := h.props[name]
-	return val, ok
-}
-
-// Value 返回 v-model 当前值。带参数形式取 v-model:low 等。
-// R4 修复：添加文档说明当前为空壳实现，需要 mygo 集成。
-func (h *Handle) Value(name ...string) (any, bool) {
-	if h == nil || !h.exists {
-		return nil, false
-	}
-	if h.values == nil {
-		return nil, false
-	}
-	key := ""
-	if len(name) > 0 {
-		key = name[0]
-	}
-	val, ok := h.values[key]
-	return val, ok
-}
-
-// Rect 返回组件在窗口内的位置与大小。
-// R4 修复：添加文档说明当前为空壳实现，需要 mygo 集成。
-func (h *Handle) Rect() Rect {
-	if h == nil || !h.exists {
-		return Rect{}
-	}
-	return h.rect
-}
-
-// State 返回组件的状态。
-// R4 修复：添加文档说明当前为空壳实现，需要 mygo 集成。
-func (h *Handle) State() ComponentState {
-	if h == nil || !h.exists {
-		return ComponentState{}
-	}
-	return h.state
-}
-
-// SetProp 设置属性覆盖值。按 Spec 校验名字与类型。
-func (h *Handle) SetProp(name string, value any) error {
-	if h == nil || !h.exists {
-		return fmt.Errorf("组件不存在")
-	}
-	if h.renderer == nil {
-		return fmt.Errorf("渲染器未初始化")
-	}
-	// 查找组件 Spec 校验
-	comp := h.renderer.registry.Lookup(h.tag)
-	if comp != nil && comp.Spec != nil {
-		// 检查属性是否存在并校验类型
-		var propType ext.PropType
-		found := false
-		for _, p := range comp.Spec.Props {
-			if p.Name == name {
-				found = true
-				propType = p.Type
-				break
-			}
-		}
-		if !found {
-			return fmt.Errorf("组件 %q 没有属性 %q", h.tag, name)
-		}
-		// R5 修复：类型校验
-		if !validatePropType(value, propType) {
-			return fmt.Errorf("属性 %q 类型不匹配：期望 %s，得到 %T", name, propType, value)
-		}
-	}
-	// 设置覆盖
-	if h.renderer.overrides[h.id] == nil {
-		h.renderer.overrides[h.id] = make(map[string]any)
-	}
-	h.renderer.overrides[h.id][name] = value
-	return nil
-}
-
-// validatePropType 校验属性值类型是否匹配（R5 修复）。
-func validatePropType(value any, propType ext.PropType) bool {
-	if value == nil {
-		return true // nil 允许任何类型
-	}
-	switch propType {
-	case ext.String:
-		_, ok := value.(string)
-		return ok
-	case ext.Int:
-		switch value.(type) {
-		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float64, float32:
-			return true
-		}
-		return false
-	case ext.Float:
-		switch value.(type) {
-		case float64, float32, int, int64:
-			return true
-		}
-		return false
-	case ext.Bool:
-		_, ok := value.(bool)
-		return ok
-	case ext.Color:
-		_, ok := value.(ui.Color)
-		return ok
-	case ext.List, ext.Strings:
-		rv := reflect.ValueOf(value)
-		return rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array
-	default:
-		return true // 未知类型允许任何值
-	}
-}
-
-// ClearProp 清除属性覆盖。
-func (h *Handle) ClearProp(name string) error {
-	if h == nil || !h.exists {
-		return fmt.Errorf("组件不存在")
-	}
-	if h.renderer == nil {
-		return fmt.Errorf("渲染器未初始化")
-	}
-	if overrides, ok := h.renderer.overrides[h.id]; ok {
-		delete(overrides, name)
-		if len(overrides) == 0 {
-			delete(h.renderer.overrides, h.id)
-		}
-	}
-	return nil
-}
-
-// Find 在句柄的子树内查找指定 id 的组件。
-func (h *Handle) Find(id string) (*Handle, bool) {
-	if h == nil || !h.exists || h.node == nil {
-		return &Handle{exists: false}, false
-	}
-	found := findNodeByID(h.node, id)
-	if found == nil {
-		return &Handle{exists: false}, false
-	}
-	return &Handle{
-		id:       id,
-		tag:      found.Tag,
-		node:     found,
-		renderer: h.renderer,
-		exists:   true,
-	}, true
-}
-
-// findNodeByID 在节点树中查找指定 id 的节点。
-func findNodeByID(n *Node, id string) *Node {
-	if n == nil {
-		return nil
-	}
-	if n.ID == id {
-		return n
-	}
-	for _, child := range n.Children {
-		if found := findNodeByID(child, id); found != nil {
-			return found
-		}
-	}
-	// 模板内组件的模板也需要查找
-	if n.IsTemplateComp && n.TemplateRoot != nil {
-		if found := findNodeByID(n.TemplateRoot, id); found != nil {
-			return found
-		}
-	}
-	return nil
-}
-
-// Find 在指定视图中查找 id 对应的组件句柄。
-func (r *Renderer) Find(viewName, id string) (*Handle, bool) {
-	// R10 修复：运行时注册表查找时限定视图，避免跨视图串扰
-	if h, ok := r.idRegistry[id]; ok {
-		// 检查 Handle 是否属于指定视图（如果有视图信息）
-		// 当前简化处理：如果 ID 存在就返回，但记录警告
-		return h, true
-	}
-	// 回退到静态树查找（已限定视图）
-	v, ok := r.views[viewName]
-	if !ok || v.Root == nil {
-		if !ok {
-			r.logError(parser.Pos{}, fmt.Errorf("Find: 视图 %q 不存在", viewName))
-		}
-		return &Handle{exists: false}, false
-	}
-	found := findNodeByID(v.Root, id)
-	if found == nil {
-		return &Handle{exists: false}, false
-	}
-	return &Handle{
-		id:       id,
-		tag:      found.Tag,
-		node:     found,
-		renderer: r,
-		exists:   true,
-	}, true
-}
-
-// ClearIDRegistry 清空运行时 ID 注册表（每帧开始时调用）。
-func (r *Renderer) ClearIDRegistry() {
-	// 保存当前帧的 ID 用于下一帧的抖动保护
-	r.prevFrameIDs = make(map[string]bool)
-	for id := range r.idRegistry {
-		r.prevFrameIDs[id] = true
-	}
-	r.idRegistry = make(map[string]*Handle)
-	r.idDuplicates = make(map[string]bool)
-	
-	// 清理不再存在的 ID 的覆盖（保留一帧）
-	for id := range r.overrides {
-		if !r.prevFrameIDs[id] {
-			// 这个 ID 上一帧就不存在，清理覆盖
-			delete(r.overrides, id)
-		}
-	}
-}
-
-// RegisterID 在渲染期注册组件 ID。动态 ID 重复时只记录一次错误。
-// R3 修复：接受已求值的 props 避免双重求值。
-func (r *Renderer) RegisterID(id string, n *Node, viewName string, isDynamic bool, props map[string]any) {
-	if id == "" {
-		return
-	}
-	if _, exists := r.idRegistry[id]; exists {
-		if isDynamic && !r.idDuplicates[id] {
-			r.idDuplicates[id] = true
-			r.logError(n.Pos, fmt.Errorf("动态 id %q 重复，后出现者被忽略", id))
-		}
-		return
-	}
-	
-	r.idRegistry[id] = &Handle{
-		id:       id,
-		tag:      n.Tag,
-		node:     n,
-		renderer: r,
-		exists:   true,
-		props:    props,
-		values:   make(map[string]any), // TODO: 从 v-model 绑定中获取
-		rect:     Rect{},               // TODO: 从 ui.Context 获取
-		state:    ComponentState{},     // TODO: 从 ui.Context 获取
-	}
-}
-
 // Render 渲染指定视图。
-// R10 修复：类型断言失败时显式报错，而非静默返回。
+// P0-2 修复：按视图名切换 resolver，避免多视图串数据。
+// P0-10 修复：渲染期 panic 防护。
 func (r *Renderer) Render(c interface{}, viewName string) {
 	ctx, ok := c.(*ui.Context)
 	if !ok {
@@ -572,6 +108,24 @@ func (r *Renderer) Render(c interface{}, viewName string) {
 	if !ok {
 		r.logError(parser.Pos{}, fmt.Errorf("视图 %q 不存在", viewName))
 		return
+	}
+
+	// P0-2 修复：切换到该视图的 resolver
+	if res, ok := r.resolvers[viewName]; ok {
+		r.resolver = res
+	}
+	r.currentView = viewName
+	// 复位作用域栈：上一帧若中途 panic，push/pop 可能失衡
+	r.scope.data = r.scope.data[:0]
+	r.scope.spans = r.scope.spans[:0]
+	r.forPath = r.forPath[:0]
+	r.slotStack = r.slotStack[:0]
+	r.beginScopedFrame()
+	defer r.endScopedFrame()
+
+	// 初始化内置函数（首次渲染时）
+	if len(r.builtinFuncs) == 0 {
+		r.initBuiltinFuncs()
 	}
 
 	// 每帧清空 ID 注册表
@@ -597,6 +151,13 @@ func (r *Renderer) Render(c interface{}, viewName string) {
 	// 注册本帧生效的快捷键
 	r.applyShortcuts(ctx)
 
+	// P0-10 修复：渲染期 panic 防护
+	defer func() {
+		if rv := recover(); rv != nil {
+			r.logError(parser.Pos{}, fmt.Errorf("渲染视图 %q panic: %v", viewName, rv))
+		}
+	}()
+
 	if v.Root != nil {
 		if v.AutoHeight {
 			r.renderRootAutoHeight(ctx, v)
@@ -604,6 +165,8 @@ func (r *Renderer) Render(c interface{}, viewName string) {
 			r.renderNode(ctx, v.Root)
 		}
 	}
+	// 走到这里说明整帧未 panic，允许卸载本帧未出现的 logic 组件实例
+	r.scoped.complete = true
 }
 
 // renderRootAutoHeight 用透明 Box 包裹根节点，通过 DrawOver 测量实际内容尺寸。
@@ -761,6 +324,10 @@ func (r *Renderer) renderByTag(c *ui.Context, n *Node) {
 		// 纯文本节点由父节点收集，不单独渲染
 		return
 	}
+	if n.IsSlot {
+		r.renderSlot(c)
+		return
+	}
 	if comp := r.registry.Lookup(n.Tag); comp != nil && comp.Spec != nil {
 		r.renderSpec(c, n, comp.Spec)
 		return
@@ -798,8 +365,47 @@ func (r *Renderer) renderPlaceholder(c *ui.Context, n *Node) {
 		})
 }
 
+// slotFrame 一层模板组件调用的 <slot /> 上下文。
+type slotFrame struct {
+	children []*Node  // 使用处传入的子节点
+	scopeLen int      // 进入组件前（使用处）的作用域长度
+	resolver Resolver // 使用处的 resolver（组件可能切换到自己的 ViewModel）
+}
+
+// renderSlot 渲染 <slot />：在使用处的作用域中渲染最近一层模板组件使用处的子节点。
+// 子节点看不到组件自身的 props；渲染期间弹出该层，使子节点中的 <slot /> 指向更外层组件。
+func (r *Renderer) renderSlot(c *ui.Context) {
+	if len(r.slotStack) == 0 {
+		return
+	}
+	top := len(r.slotStack) - 1
+	frame := r.slotStack[top]
+	r.slotStack = r.slotStack[:top]
+
+	savedData, savedSpans, savedRes := r.scope.data, r.scope.spans, r.resolver
+	n := frame.scopeLen
+	if n > len(savedData) {
+		n = len(savedData)
+	}
+	r.scope.data = append([]scope(nil), savedData[:n]...)
+	r.scope.spans = nil
+	if frame.resolver != nil {
+		r.resolver = frame.resolver
+	}
+	r.renderChildren(c, frame.children)
+	r.scope.data, r.scope.spans, r.resolver = savedData, savedSpans, savedRes
+
+	r.slotStack = append(r.slotStack, frame)
+}
+
 // renderTemplateComponent 渲染模板内组件：将 props 作为作用域变量，展开组件模板。
 func (r *Renderer) renderTemplateComponent(c *ui.Context, n *Node) {
+	// 记录使用处子节点，供组件模板中的 <slot /> 渲染
+	r.slotStack = append(r.slotStack, slotFrame{children: n.Children, scopeLen: len(r.scope.data), resolver: r.resolver})
+	defer func() { r.slotStack = r.slotStack[:len(r.slotStack)-1] }()
+
+	// 组件绑定了独立 ViewModel 时，组件模板内的名字先在该 ViewModel 中解析（props 求值后切换）。
+
 	// 推入作用域：props 作为变量
 	r.scope.push()
 	defer r.scope.pop()
@@ -814,7 +420,20 @@ func (r *Renderer) renderTemplateComponent(c *ui.Context, n *Node) {
 		r.scope.set(name, val)
 	}
 
+	// props 已在使用处求值；切换到组件独立 ViewModel（未绑定时无操作）
+	defer r.enterComponentResolver(n)()
+
 	// 渲染组件模板
+	if n.TemplateLogic {
+		props := make(map[string]any, len(n.TemplateProps))
+		for name := range n.TemplateProps {
+			if v, ok := r.scope.get(name); ok {
+				props[name] = v
+			}
+		}
+		r.renderLogicComponent(n, props, func() { r.renderNode(c, n.TemplateRoot) })
+		return
+	}
 	r.renderNode(c, n.TemplateRoot)
 }
 
@@ -846,8 +465,15 @@ func (r *Renderer) renderSpec(c *ui.Context, n *Node, spec *ext.Spec) {
 			h.props = en.Props
 		}
 	} else if n.IDExpr != nil {
-		// 动态 ID 的情况：需要找到对应的 Handle
-		// 这里简化处理，因为动态 ID 已经在 RegisterID 时求值了
+		// P1-4 修复：动态 ID 也需要更新 props
+		val, err := r.evalExpr(n.IDExpr)
+		if err == nil {
+			if id, ok := val.(string); ok && id != "" {
+				if h, ok2 := r.idRegistry[id]; ok2 && h.props == nil {
+					h.props = en.Props
+				}
+			}
+		}
 	}
 
 	// v-model：ViewModel 模式直接传字段指针；Resolver 模式用帧内临时变量
@@ -948,6 +574,9 @@ func (r *Renderer) renderSpec(c *ui.Context, n *Node, spec *ext.Spec) {
 	// 渲染：优先使用 Spec.Render；为 nil 时走反射回退路径
 	if spec.Render != nil {
 		spec.Render(c, en)
+		// P1-2 TODO: Render 函数应调用 ApplyFallback 以应用补充属性
+		// 当前补充属性仅通过校验，未在渲染期应用
+		// 需要修改 Render 签名为 func(c, en) Element，或让每个 Render 函数自行调用 ApplyFallback
 	} else {
 		// 反射回退：使用 ui.Box 作为基础容器，通过 ApplyFallback 透传属性
 		el := ui.Box(c)
@@ -1022,246 +651,6 @@ func specPropType(spec *ext.Spec, name string) ext.PropType {
 	return ext.Any
 }
 
-func findVModel(vms []*VModelBinding, name string) *VModelBinding {
-	for _, vb := range vms {
-		if vb.Name == name {
-			return vb
-		}
-	}
-	return nil
-}
-
-// modelWriteback 记录 Resolver 模式下帧末需要回写的 v-model。
-type modelWriteback struct {
-	pos     parser.Pos
-	field   string
-	typ     ext.ModelType
-	ptr     any
-	initial any
-}
-
-// fieldPtr 取字段的类型化指针（ViewModel 模式）。
-// 优先 GetField 接口，其次 Binding 字段地址，最后兼容把指针作为变量暴露的 resolver。
-func (r *Renderer) fieldPtr(name string) any {
-	if f, ok := r.resolver.(interface{ GetField(name string) any }); ok {
-		if p := f.GetField(name); p != nil {
-			return p
-		}
-	}
-	if b, ok := r.resolver.(*viewmodel.Binding); ok {
-		if field, ok := b.Fields[name]; ok {
-			fv := field.Value
-			// 指针字段（如 Query *string 直连宿主状态）直接返回指针本身
-			if fv.Kind() == reflect.Ptr {
-				if fv.IsNil() {
-					return nil
-				}
-				return fv.Interface()
-			}
-			if fv.CanAddr() {
-				return fv.Addr().Interface()
-			}
-		}
-	}
-	if v, ok := r.resolver.GetVar(name); ok {
-		switch v.(type) {
-		case *string, *int, *float64, *bool, *[]string, *time.Time, *ui.Color:
-			return v
-		}
-	}
-	return nil
-}
-
-// modelPtrMatches 检查指针类型与 Spec 声明的模型类型是否一致。
-func modelPtrMatches(ptr any, t ext.ModelType) bool {
-	switch t {
-	case ext.ModelString:
-		_, ok := ptr.(*string)
-		return ok
-	case ext.ModelInt:
-		_, ok := ptr.(*int)
-		return ok
-	case ext.ModelFloat:
-		_, ok := ptr.(*float64)
-		return ok
-	case ext.ModelBool:
-		_, ok := ptr.(*bool)
-		return ok
-	case ext.ModelStrings:
-		_, ok := ptr.(*[]string)
-		return ok
-	case ext.ModelTime:
-		_, ok := ptr.(*time.Time)
-		return ok
-	case ext.ModelColor:
-		_, ok := ptr.(*ui.Color)
-		return ok
-	}
-	return false
-}
-
-// newModelPtr 按模型类型创建帧内临时指针。
-func newModelPtr(t ext.ModelType, val any) any {
-	switch t {
-	case ext.ModelString:
-		v, _ := val.(string)
-		return &v
-	case ext.ModelInt:
-		v, _ := val.(int)
-		return &v
-	case ext.ModelFloat:
-		v, _ := val.(float64)
-		return &v
-	case ext.ModelBool:
-		v, _ := val.(bool)
-		return &v
-	case ext.ModelStrings:
-		v, _ := val.([]string)
-		return &v
-	case ext.ModelTime:
-		v, _ := val.(time.Time)
-		return &v
-	case ext.ModelColor:
-		v, _ := val.(ui.Color)
-		return &v
-	}
-	return nil
-}
-
-// resolverModelValue 从 resolver 取 v-model 初值并转为声明类型。
-func (r *Renderer) resolverModelValue(vb *VModelBinding, t ext.ModelType) any {
-	v, ok := r.resolver.GetVar(vb.Field)
-	if !ok {
-		v = nil
-	}
-	// 指针值（宿主直连字段）解引用后再转换
-	if dv := modelDeref(v); dv != nil {
-		v = dv
-	}
-	switch t {
-	case ext.ModelString:
-		if v == nil {
-			return ""
-		}
-		return stringify(v)
-	case ext.ModelInt:
-		if f, ok := toFloat(v); ok {
-			return int(f)
-		}
-		return 0
-	case ext.ModelFloat:
-		if f, ok := toFloat(v); ok {
-			return f
-		}
-		return 0.0
-	case ext.ModelBool:
-		return toBool(v)
-	case ext.ModelStrings:
-		if ss, ok := toStrSlice(v); ok {
-			return ss
-		}
-		return []string(nil)
-	case ext.ModelTime:
-		if tt, ok := v.(time.Time); ok {
-			return tt
-		}
-		if s, ok := v.(string); ok && s != "" {
-			if tt, err := time.Parse(time.RFC3339, s); err == nil {
-				return tt
-			}
-			r.logError(vb.Pos, fmt.Errorf("v-model 字段 %q 不是合法 RFC 3339 时间: %q", vb.Field, s))
-		}
-		return time.Time{}
-	case ext.ModelColor:
-		if col, ok := asColor(v); ok {
-			return col
-		}
-		if s, ok := v.(string); ok {
-			return r.staticColor(s)
-		}
-		return ui.Color{}
-	}
-	return nil
-}
-
-// modelDeref 解引用类型化指针取当前值；nil 指针返回 nil。
-func modelDeref(ptr any) any {
-	switch p := ptr.(type) {
-	case *string:
-		if p == nil {
-			return nil
-		}
-		return *p
-	case *int:
-		if p == nil {
-			return nil
-		}
-		return *p
-	case *float64:
-		if p == nil {
-			return nil
-		}
-		return *p
-	case *bool:
-		if p == nil {
-			return nil
-		}
-		return *p
-	case *[]string:
-		if p == nil {
-			return nil
-		}
-		return *p
-	case *time.Time:
-		if p == nil {
-			return nil
-		}
-		return *p
-	case *ui.Color:
-		if p == nil {
-			return nil
-		}
-		return *p
-	}
-	return nil
-}
-
-// modelEqual 比较模型值；标量直接比较，数组逐项比较。
-func modelEqual(a, b any) bool {
-	switch av := a.(type) {
-	case string:
-		bv, ok := b.(string)
-		return ok && av == bv
-	case int:
-		bv, ok := b.(int)
-		return ok && av == bv
-	case float64:
-		bv, ok := b.(float64)
-		return ok && av == bv
-	case bool:
-		bv, ok := b.(bool)
-		return ok && av == bv
-	case []string:
-		bv, ok := b.([]string)
-		if !ok || len(av) != len(bv) {
-			return false
-		}
-		for i := range av {
-			if av[i] != bv[i] {
-				return false
-			}
-		}
-		return true
-	case time.Time:
-		bv, ok := b.(time.Time)
-		return ok && av.Equal(bv)
-	case ui.Color:
-		bv, ok := b.(ui.Color)
-		return ok && av == bv
-	}
-	return reflect.DeepEqual(a, b)
-}
-
 // renderChildren 渲染子节点列表，处理 v-if/v-else-if/v-else 条件链。
 func (r *Renderer) renderChildren(c *ui.Context, children []*Node) {
 	r.renderChildrenImpl(c, children, nil)
@@ -1320,6 +709,7 @@ func (r *Renderer) renderChildrenImpl(c *ui.Context, children []*Node, skip map[
 }
 
 // renderNodeSkipCond 渲染节点但跳过条件检查（条件已由 renderChildren 处理）。
+// P1-4/P1-5 修复：条件节点也需要注册 ID 和累加指纹，否则 Find 和 auto-height 漏检。
 func (r *Renderer) renderNodeSkipCond(c *ui.Context, n *Node) {
 	if n == nil {
 		return
@@ -1328,6 +718,19 @@ func (r *Renderer) renderNodeSkipCond(c *ui.Context, n *Node) {
 	if n.VFor != nil {
 		r.renderVFor(c, n)
 		return
+	}
+	// P1-5 修复：累加标签指纹
+	r.fingerprintAddString(n.Tag)
+	// P1-4 修复：注册 ID（与 renderNode 保持一致）
+	if n.ID != "" {
+		r.RegisterID(n.ID, n, "", false, nil)
+	} else if n.IDExpr != nil {
+		val, err := r.evalExpr(n.IDExpr)
+		if err == nil {
+			if id, ok := val.(string); ok && id != "" {
+				r.RegisterID(id, n, "", true, nil)
+			}
+		}
 	}
 	// 按标签渲染
 	r.renderByTag(c, n)
@@ -1488,27 +891,8 @@ func (r *Renderer) resolveAttrValue(a *Attr) any {
 	return a.Value
 }
 
-func upperFirst(s string) string {
-	if s == "" {
-		return s
-	}
-	runes := []rune(s)
-	runes[0] = unicode.ToUpper(runes[0])
-	return string(runes)
-}
-
-// kebabToPascal 把属性名转为 PascalCase 字段名。
-// 兼容 kebab-case（clip-id → ClipId）与 camelCase（clipId → ClipId）。
-func kebabToPascal(s string) string {
-	if !strings.Contains(s, "-") {
-		return upperFirst(s)
-	}
-	var b strings.Builder
-	for _, part := range strings.Split(s, "-") {
-		b.WriteString(upperFirst(part))
-	}
-	return b.String()
-}
+// kebabToPascal 把属性名转为 PascalCase 字段名（kebab-case 与 camelCase 均可）。
+func kebabToPascal(s string) string { return strutil.KebabToPascal(s) }
 
 // isNumericKind 判断反射类型是否为数值（整数/无符号/浮点）。
 func isNumericKind(k reflect.Kind) bool {
@@ -1534,6 +918,7 @@ func (r *Renderer) renderVFor(c *ui.Context, n *Node) {
 	r.fingerprintAdd(uint64(len(items)))
 	for i, item := range items {
 		r.scope.push()
+		r.forPath = append(r.forPath, i)
 		if n.VFor.Var != "" {
 			r.scope.set(n.VFor.Var, item)
 		}
@@ -1558,307 +943,45 @@ func (r *Renderer) renderVFor(c *ui.Context, n *Node) {
 		}
 		// 直接按标签渲染，避免再次触发 v-for
 		r.renderByTag(c, n)
+		r.forPath = r.forPath[:len(r.forPath)-1]
 		r.scope.pop()
 	}
 }
 
-// captureScope 快照当前作用域（v-for 变量）；为空时返回 nil 避免分配。
-func (r *Renderer) captureScope() []scope {
-	if len(r.scope.data) == 0 {
-		return nil
-	}
-	return append([]scope(nil), r.scope.data...)
+// capturedScope 事件闭包捕获的渲染上下文：作用域变量（v-for / props）与当前 resolver
+// （模板组件可绑定独立 ViewModel，事件需在其所在组件的 resolver 下求值与分发）。
+type capturedScope struct {
+	data     []scope
+	resolver Resolver
 }
 
-// withScope 在临时恢复捕获作用域的情况下执行 fn。
-func (r *Renderer) withScope(s []scope, fn func()) {
-	if s == nil {
+// captureScope 快照当前作用域与 resolver。
+func (r *Renderer) captureScope() capturedScope {
+	cs := capturedScope{resolver: r.resolver}
+	if len(r.scope.data) > 0 {
+		cs.data = append([]scope(nil), r.scope.data...)
+	}
+	return cs
+}
+
+// withScope 在临时恢复捕获的作用域与 resolver 的情况下执行 fn。
+func (r *Renderer) withScope(s capturedScope, fn func()) {
+	savedRes := r.resolver
+	if s.resolver != nil {
+		r.resolver = s.resolver
+	}
+	defer func() { r.resolver = savedRes }()
+	if s.data == nil {
 		fn()
 		return
 	}
 	saved := r.scope.data
-	r.scope.data = s
+	r.scope.data = s.data
 	fn()
 	r.scope.data = saved
 }
 
 // 辅助方法
-
-func (r *Renderer) evalExpr(e expr.Expr) (any, error) {
-	return e.Eval(r)
-}
-
-func (r *Renderer) GetVar(name string) (any, bool) {
-	// 内置函数
-	switch name {
-	case "t":
-		// 返回翻译函数
-		return func(args ...any) (any, error) {
-			return r.translate(args...)
-		}, true
-	case "len":
-		return func(args ...any) (any, error) {
-			if len(args) != 1 {
-				return nil, fmt.Errorf("len() 需要 1 个参数")
-			}
-			switch v := args[0].(type) {
-			case string:
-				return len(v), nil
-			case []any:
-				return len(v), nil
-			case map[string]any:
-				return len(v), nil
-			default:
-				return 0, nil
-			}
-		}, true
-	case "range":
-		return func(args ...any) (any, error) {
-			if len(args) != 1 {
-				return nil, fmt.Errorf("range() 需要 1 个参数")
-			}
-			n, ok := toFloat(args[0])
-			if !ok {
-				return nil, fmt.Errorf("range() 需要数字参数")
-			}
-			// R6 修复：钳制负数和上界防止 OOM
-			if n < 0 {
-				n = 0
-			}
-			if n > 100000 {
-				n = 100000
-			}
-			result := make([]any, int(n))
-			for i := range result {
-				result[i] = i
-			}
-			return result, nil
-		}, true
-	case "icon":
-		return func(args ...any) (any, error) {
-			if len(args) != 1 {
-				return nil, fmt.Errorf("icon() 需要 1 个参数")
-			}
-			name, ok := args[0].(string)
-			if !ok {
-				return nil, fmt.Errorf("icon() 需要字符串参数")
-			}
-			return r.loadNamedIcon(name), nil
-		}, true
-	}
-	
-	// 先查作用域
-	if v, ok := r.scope.get(name); ok {
-		return v, true
-	}
-	// theme 变量：暴露当前主题
-	if name == "theme" && r.theme != nil {
-		return themeAccessor{r.theme}, true
-	}
-	// 再查 resolver
-	return r.resolver.GetVar(name)
-}
-
-// translate 实现 t() 函数：目录优先，回退到 Host.Translate。
-func (r *Renderer) translate(args ...any) (any, error) {
-	if len(args) == 0 {
-		return nil, fmt.Errorf("t() 至少需要 1 个参数（键）")
-	}
-	
-	key, ok := args[0].(string)
-	if !ok {
-		return nil, fmt.Errorf("t() 的第一个参数必须是字符串")
-	}
-	
-	// 获取当前语言
-	locale := r.lastLocale
-	if locale == "" {
-		locale = "en"
-	}
-	
-	// 无参数缓存
-	if len(args) == 1 {
-		cacheKey := locale + ":" + key
-		if cached, ok := r.translateCache[cacheKey]; ok {
-			return cached, nil
-		}
-	}
-	
-	// 目录优先
-	if r.host.Catalog != nil {
-		if catalog, ok := r.host.Catalog.(interface {
-			Format(locale, key string, args ...any) string
-		}); ok {
-			result := catalog.Format(locale, key, args[1:]...)
-			// 缓存无参数结果
-			if len(args) == 1 {
-				cacheKey := locale + ":" + key
-				r.translateCache[cacheKey] = result
-			}
-			return result, nil
-		}
-	}
-	
-	// 回退到 Host.Translate
-	if r.host.Translate != nil {
-		// 将 args[1:] 转换为 ...any
-		var translateArgs []any
-		if len(args) > 1 {
-			translateArgs = args[1:]
-		}
-		result := r.host.Translate(key, translateArgs...)
-		// 缓存无参数结果
-		if len(args) == 1 {
-			cacheKey := locale + ":" + key
-			r.translateCache[cacheKey] = result
-		}
-		return result, nil
-	}
-	
-	// 都没有，返回键本身
-	return key, nil
-}
-
-func (r *Renderer) CallFunc(name string, args []any) (any, error) {
-	return r.resolver.CallFunc(name, args)
-}
-
-// prepareActionArgs 在主线程中对预编译表达式求值（不再做字符串解析或编译）。
-// 返回动作名称和已求值的参数列表。
-func (r *Renderer) prepareActionArgs(actionName string, argExprs []expr.Expr, pos parser.Pos) (string, []any, bool) {
-	var args []any
-	for _, e := range argExprs {
-		val, err := r.evalExpr(e)
-		if err != nil {
-			r.logError(pos, err)
-			return "", nil, false
-		}
-		args = append(args, val)
-	}
-	return actionName, args, true
-}
-
-// executeAction 在协程中执行已求值的动作（不访问 scope）。
-//
-// 协程边界不变量：此函数运行在独立协程中，只允许触碰：
-//   - r.resolver（宿主所有，线程安全由宿主保证）
-//   - r.logError（内部加锁，线程安全）
-//   - r.host.Refresh / r.host.RunOnMain（钩子，线程安全）
-//
-// 禁止访问渲染器渲染态（scope 栈、idRegistry、overrides、translateCache、
-// theme、svgCache 等），参数必须全部以值形式传入。
-func (r *Renderer) executeAction(name string, args []any, pos parser.Pos) {
-	// 动作结束（含出错）后自动请求重绘，宿主无需手动刷新
-	if r.host.Refresh != nil {
-		defer r.host.Refresh()
-	}
-	// 防止宿主动作 panic 导致整个进程崩溃
-	defer func() {
-		if rv := recover(); rv != nil {
-			r.logError(pos, fmt.Errorf("动作 %q 执行 panic: %v", name, rv))
-		}
-	}()
-	if err := r.resolver.CallAction(name, args); err != nil {
-		r.logError(pos, err)
-	}
-}
-
-// callAction 使用预编译的事件数据分发动作。
-// actionName 和 argExprs 来自 Attr 或 Shortcut 的加载期预编译字段。
-// 默认通过 RunOnMain 投递到主线程执行，避免与渲染读取的数据竞争。
-// 宿主若需异步操作，应在动作内部自行开协程并通过 Window.Update 回发布。
-func (r *Renderer) callAction(actionName string, argExprs []expr.Expr, pos parser.Pos) {
-	// 在主线程中预先求值参数（需要访问 scope）
-	name, args, ok := r.prepareActionArgs(actionName, argExprs, pos)
-	if !ok {
-		return
-	}
-	// 默认通过 RunOnMain 在主线程执行动作，避免与渲染的数据竞争
-	r.dispatchAction(name, args, pos)
-}
-
-// callActionWithArgs 分发自带运行时参数的事件（如 @choose 的按钮索引）。
-// 使用 Attr 的预编译字段：动作写法自带参数表达式时按表达式求值，忽略事件参数。
-func (r *Renderer) callActionWithArgs(a *Attr, runtimeArgs []any) {
-	if len(a.EventArgExprs) > 0 {
-		// 动作写法自带参数表达式：在 UI 线程求值后分发
-		r.callAction(a.EventName, a.EventArgExprs, a.Pos)
-		return
-	}
-	// 无自带参数：使用运行时参数分发
-	r.dispatchAction(a.EventName, runtimeArgs, a.Pos)
-}
-
-// dispatchAction 将动作投递到主线程执行。
-// 若 RunOnMain 可用则经其投递；否则退回协程执行（测试/无头模式）。
-func (r *Renderer) dispatchAction(name string, args []any, pos parser.Pos) {
-	if r.host.RunOnMain != nil {
-		r.host.RunOnMain(func() {
-			r.executeAction(name, args, pos)
-		})
-	} else {
-		// 无 RunOnMain 钩子时退回协程执行（测试/无头退化）
-		go r.executeAction(name, args, pos)
-	}
-}
-
-// ParseActionCall 解析动作调用字符串为动作名和参数表达式字符串列表。
-// 例如 "remove(i)" -> ("remove", ["i"])，"save" -> ("save", nil)。
-func ParseActionCall(action string) (string, []string) {
-	idx := strings.Index(action, "(")
-	if idx < 0 {
-		return action, nil
-	}
-	name := action[:idx]
-	rest := action[idx+1:]
-	if len(rest) > 0 && rest[len(rest)-1] == ')' {
-		rest = rest[:len(rest)-1]
-	}
-	rest = strings.TrimSpace(rest)
-	if rest == "" {
-		return name, nil
-	}
-	// 简单分割参数（不处理嵌套括号）
-	parts := strings.Split(rest, ",")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
-	}
-	return name, parts
-}
-
-func (r *Renderer) resolveText(n *Node) string {
-	if len(n.Interpolations) == 0 {
-		return n.Text
-	}
-	// 快路径：整段文本恰为单个插值时直接返回求值结果，免去 Replace 与拼接
-	if len(n.Interpolations) == 1 && n.Interpolations[0].Placeholder == n.Text {
-		val, err := r.evalExpr(n.Interpolations[0].Expr)
-		if err != nil {
-			r.logError(n.Pos, err)
-			return n.Text
-		}
-		return stringify(val)
-	}
-	// 替换 {{ expr }} 为求值结果
-	result := n.Text
-	for _, interp := range n.Interpolations {
-		val, err := r.evalExpr(interp.Expr)
-		if err != nil {
-			r.logError(n.Pos, err)
-			continue
-		}
-		result = strings.Replace(result, interp.Placeholder, stringify(val), 1)
-	}
-	return result
-}
-
-// stringify 把求值结果转为字符串；已是字符串时直接返回，避免 fmt 开销。
-func stringify(v any) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprintf("%v", v)
-}
 
 func (r *Renderer) colorAttr(a *Attr) ui.Color {
 	if a.IsDynamic {
@@ -1906,7 +1029,12 @@ func (r *Renderer) loadSVG(path string) *ui.SVG {
 		return svg
 	}
 	data, ok := r.host.SVGs[path]
+	if !ok && r.host.SVGLoader != nil {
+		data, ok = r.host.SVGLoader(path)
+	}
 	if !ok {
+		// P2 修复：资源缺失时记日志，而非静默返回空 SVG
+		r.logError(parser.Pos{}, fmt.Errorf("SVG 资源 %q 未注册（请检查 WithSVG 或 Host.SVG 注册）", path))
 		return &ui.SVG{}
 	}
 	svg, err := ui.ParseSVG(data)
@@ -1919,7 +1047,14 @@ func (r *Renderer) loadSVG(path string) *ui.SVG {
 }
 
 // loadNamedIcon 从宿主注册的命名图标中查找。
+// P1-8 修复：优先使用 IconLookup 实时查找，回退到 Icons 快照。
 func (r *Renderer) loadNamedIcon(name string) *ui.SVG {
+	if r.host.IconLookup != nil {
+		if svg := r.host.IconLookup(name); svg != nil {
+			return svg
+		}
+	}
+	// 回退到加载期快照（兼容旧代码）
 	if svg, ok := r.host.Icons[name]; ok {
 		return svg
 	}
@@ -1943,7 +1078,9 @@ func (r *Renderer) handlePtr(name string) *ui.Handle {
 
 // listStatePtr 从 resolver 获取 ui.ListState 指针。
 func (r *Renderer) listStatePtr(name string) *ui.ListState {
-	if f, ok := r.resolver.(interface{ GetField(name string) *ui.ListState }); ok {
+	if f, ok := r.resolver.(interface {
+		GetField(name string) *ui.ListState
+	}); ok {
 		if p := f.GetField(name); p != nil {
 			return p
 		}
@@ -1965,131 +1102,3 @@ func (r *Renderer) listStatePtr(name string) *ui.ListState {
 }
 
 // 辅助函数
-
-// toBool 统一真值规则（R7 修复：支持所有数值类型，零值为 false）。
-func toBool(v any) bool {
-	switch val := v.(type) {
-	case bool:
-		return val
-	case float64:
-		return val != 0
-	case float32:
-		return val != 0
-	case int:
-		return val != 0
-	case int8:
-		return val != 0
-	case int16:
-		return val != 0
-	case int32:
-		return val != 0
-	case int64:
-		return val != 0
-	case uint:
-		return val != 0
-	case uint8:
-		return val != 0
-	case uint16:
-		return val != 0
-	case uint32:
-		return val != 0
-	case uint64:
-		return val != 0
-	case string:
-		return val != ""
-	case nil:
-		return false
-	default:
-		// 使用反射检查零值
-		rv := reflect.ValueOf(v)
-		switch rv.Kind() {
-		case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func:
-			return !rv.IsNil()
-		case reflect.Struct:
-			return true // 非空结构体为 true
-		default:
-			return true
-		}
-	}
-}
-
-// toFloat 将各种数值类型转换为 float64（R6 修复：支持所有数值类型）。
-func toFloat(v any) (float64, bool) {
-	switch val := v.(type) {
-	case float64:
-		return val, true
-	case float32:
-		return float64(val), true
-	case int:
-		return float64(val), true
-	case int8:
-		return float64(val), true
-	case int16:
-		return float64(val), true
-	case int32:
-		return float64(val), true
-	case int64:
-		return float64(val), true
-	case uint:
-		return float64(val), true
-	case uint8:
-		return float64(val), true
-	case uint16:
-		return float64(val), true
-	case uint32:
-		return float64(val), true
-	case uint64:
-		return float64(val), true
-	default:
-		return 0, false
-	}
-}
-
-func toSlice(v any) []any {
-	switch val := v.(type) {
-	case []any:
-		return val
-	case []string:
-		result := make([]any, len(val))
-		for i, s := range val {
-			result[i] = s
-		}
-		return result
-	case []int:
-		result := make([]any, len(val))
-		for i, n := range val {
-			result[i] = n
-		}
-		return result
-	default:
-		// 处理命名切片类型（如 type IgnoreRules []string）
-		rv := reflect.ValueOf(v)
-		if rv.Kind() == reflect.Slice {
-			result := make([]any, rv.Len())
-			for i := 0; i < rv.Len(); i++ {
-				result[i] = rv.Index(i).Interface()
-			}
-			return result
-		}
-		return nil
-	}
-}
-
-func toStrSlice(v any) ([]string, bool) {
-	switch val := v.(type) {
-	case []string:
-		return val, true
-	case []any:
-		result := make([]string, len(val))
-		for i, s := range val {
-			if str, ok := s.(string); ok {
-				result[i] = str
-			} else {
-				result[i] = fmt.Sprintf("%v", s)
-			}
-		}
-		return result, true
-	default:
-		return nil, false
-	}
-}

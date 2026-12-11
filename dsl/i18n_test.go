@@ -84,7 +84,7 @@ func TestCatalogFormat(t *testing.T) {
 		{"en", "greeting", nil, "Hello"},
 		{"en", "welcome", []any{"Alice"}, "Welcome, Alice!"},
 		{"en", "items", []any{5}, "You have 5 items"},
-		{"zh-Hans", "greeting", nil, "Hello"}, // 不存在的语言回退到源语言
+		{"zh-Hans", "greeting", nil, "Hello"},     // 不存在的语言回退到源语言
 		{"en", "nonexistent", nil, "nonexistent"}, // 不存在的键返回键本身
 	}
 
@@ -111,7 +111,7 @@ func TestWithLocales(t *testing.T) {
 		},
 	}
 
-	doc, err := Load(fsys, []string{"test.mgv"}, WithLocales("locales", "en"))
+	doc, err := Load(fsys, []string{"test.mgv"}, WithLocales("locales", "en"), WithLenient())
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestWithCatalog(t *testing.T) {
 	catalog := NewCatalog("en")
 	catalog.SetMessage("en", "greeting", "Custom Hello", nil)
 
-	doc, err := Load(fsys, []string{"test.mgv"}, WithCatalog(catalog))
+	doc, err := Load(fsys, []string{"test.mgv"}, WithCatalog(catalog), WithLenient())
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}

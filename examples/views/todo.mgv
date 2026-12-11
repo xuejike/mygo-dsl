@@ -1,0 +1,59 @@
+<template name="todo">
+  <column fill padding="24" gap="16">
+    <!-- 标题 -->
+    <text bold font-size="24">待办事项</text>
+    <text color="#666">剩余 {{ getRemainingCount() }} 项未完成</text>
+    
+    <divider />
+
+    <!-- 添加新待办 -->
+    <row gap="8">
+      <text-input v-model="newTodo" placeholder="添加新待办..." grow="1" @submit="addTodo" />
+      <button variant="primary" @click="addTodo">添加</button>
+    </row>
+
+    <divider />
+
+    <!-- 过滤器 -->
+    <row gap="8">
+      <text color="#666">筛选:</text>
+      <button :variant="isFilterAll() ? 'primary' : 'outline'" @click="setFilterAll">全部</button>
+      <button :variant="isFilterActive() ? 'primary' : 'outline'" @click="setFilterActive">进行中</button>
+      <button :variant="isFilterCompleted() ? 'primary' : 'outline'" @click="setFilterCompleted">已完成</button>
+      <spacer />
+      <button variant="ghost" @click="clearCompleted">清除已完成</button>
+    </row>
+
+    <!-- 待办列表 -->
+    <scroll grow="1">
+      <column gap="8">
+        <row v-for="item in getFilteredItems()" :key="item.Index"
+             padding="12" 
+             radius="4"
+             border="1 #e0e0e0"
+             gap="8">
+          
+          <!-- 完成状态：点击切换（用原始下标 item.Index） -->
+          <button :variant="item.Done ? 'primary' : 'outline'" @click="toggleItem(item.Index)">{{ item.Done ? '✓' : '○' }}</button>
+          
+          <!-- 文本 -->
+          <column grow="1" gap="4">
+            <text>{{ item.Text }}</text>
+            <text font-size="11" color="#999">优先级: {{ item.Priority }}</text>
+          </column>
+          
+          <!-- 操作按钮 -->
+          <row gap="4">
+            <button variant="ghost" @click="removeItem(item.Index)">删除</button>
+          </row>
+        </row>
+        
+        <!-- 空状态 -->
+        <column v-if="len(getFilteredItems()) == 0" padding="40" gap="8">
+          <text color="#999" font-size="16">暂无待办事项</text>
+          <text color="#999">添加一个新的待办开始吧！</text>
+        </column>
+      </column>
+    </scroll>
+  </column>
+</template>

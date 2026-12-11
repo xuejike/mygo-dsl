@@ -178,7 +178,7 @@ func TestPrecompileValidExpression(t *testing.T) {
 	}
 
 	// 尝试加载，应该成功
-	_, err := Load(fsys, []string{"test.mgv"})
+	_, err := Load(fsys, []string{"test.mgv"}, WithLenient())
 	if err != nil {
 		t.Errorf("加载失败: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestPrecompileShortcutWithArgs(t *testing.T) {
 	}
 
 	// 尝试加载，应该成功
-	_, err := Load(fsys, []string{"test.mgv"})
+	_, err := Load(fsys, []string{"test.mgv"}, WithLenient())
 	if err != nil {
 		t.Errorf("加载失败: %v", err)
 	}

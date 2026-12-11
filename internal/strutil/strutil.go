@@ -8,12 +8,27 @@ import (
 )
 
 // ToKebabCase 将 PascalCase/camelCase 转换为 kebab-case。
-// 例如："FontSize" -> "font-size"，"backgroundColor" -> "background-color"
+// P2 修复：正确处理缩写词（如 URL → url，而非 u-r-l）。
+// 例如："FontSize" -> "font-size"，"backgroundColor" -> "background-color"，
+// "URLParser" -> "url-parser"，"XMLHttpRequest" -> "xml-http-request"
 func ToKebabCase(s string) string {
 	var result strings.Builder
-	for i, r := range s {
+	runes := []rune(s)
+	for i, r := range runes {
 		if unicode.IsUpper(r) {
+			// 判断是否需要插入分隔符
+			needSep := false
 			if i > 0 {
+				prev := runes[i-1]
+				if unicode.IsLower(prev) {
+					// 小写→大写：插入分隔符（如 fontSize → font-size）
+					needSep = true
+				} else if unicode.IsUpper(prev) && i+1 < len(runes) && unicode.IsLower(runes[i+1]) {
+					// 大写→大写→小写：在第二个大写前插入分隔符（如 URLParser → url-parser）
+					needSep = true
+				}
+			}
+			if needSep {
 				result.WriteByte('-')
 			}
 			result.WriteRune(unicode.ToLower(r))
@@ -42,4 +57,14 @@ func KebabToPascal(s string) string {
 		}
 	}
 	return result.String()
+}
+
+// UpperFirst 把首个字符转为大写（按 rune 处理，空串原样返回）。
+func UpperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	runes := []rune(s)
+	runes[0] = unicode.ToUpper(runes[0])
+	return string(runes)
 }

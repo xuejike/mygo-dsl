@@ -14,10 +14,10 @@ import (
 
 // mockResolver 用于测试的简单 resolver，记录动作调用。
 type mockResolver struct {
-	mu       sync.Mutex
-	calls    []mockActionCall
-	callCh   chan mockActionCall // 通知动作已调用
-	blockCh  chan struct{}        // 阻塞动作执行（用于测试异步）
+	mu      sync.Mutex
+	calls   []mockActionCall
+	callCh  chan mockActionCall // 通知动作已调用
+	blockCh chan struct{}       // 阻塞动作执行（用于测试异步）
 }
 
 type mockActionCall struct {
@@ -168,8 +168,8 @@ func TestCallActionWithArgsPrecompiledOverridesRuntime(t *testing.T) {
 	}
 }
 
-// TestCallActionAsync 测试动作异步执行（分发立即返回）。
-func TestCallActionAsync(t *testing.T) {
+// TestCallActionSyncWithoutRunOnMain 未注入 RunOnMain 时，动作在调用线程同步执行（与 README 一致）。
+func TestCallActionSyncWithoutRunOnMain(t *testing.T) {
 	blockCh := make(chan struct{})
 	resolver := &mockResolver{blockCh: blockCh}
 	r := New(nil, nil, schema.NewRegistry(), resolver, HostAccess{}, nil)
@@ -182,22 +182,58 @@ func TestCallActionAsync(t *testing.T) {
 		EventArgExprs: []expr.Expr{e},
 	}
 
-	// 分发应立即返回（动作在协程中阻塞）
 	done := make(chan struct{})
 	go func() {
 		r.callActionWithArgs(a, nil)
 		close(done)
 	}()
 
+	// 动作阻塞期间，分发不应返回
 	select {
 	case <-done:
-		// 好：分发立即返回
+		t.Fatal("动作仍在阻塞，同步分发不应返回")
 	case <-time.After(100 * time.Millisecond):
-		t.Fatal("分发被阻塞：动作应异步执行")
 	}
 
-	// 释放阻塞的动作
 	close(blockCh)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("释放后分发应返回")
+	}
+}
+
+// recordResolver 记录 CallAction 的调用，用于验证动作路由到哪个视图。
+type recordResolver struct {
+	viewmodel.MockResolver
+	name  string
+	calls *[]string
+}
+
+func (r *recordResolver) CallAction(name string, args []any) error {
+	*r.calls = append(*r.calls, r.name+":"+name)
+	return nil
+}
+
+// TestDispatchCapturesResolver 动作应路由到分发时所属视图的 resolver，
+// 即使执行前渲染器已切换到另一个视图。
+func TestDispatchCapturesResolver(t *testing.T) {
+	var calls []string
+	a := &recordResolver{name: "A", calls: &calls}
+	b := &recordResolver{name: "B", calls: &calls}
+	var deferred []func()
+	host := HostAccess{RunOnMain: func(fn func()) { deferred = append(deferred, fn) }}
+	r := New(nil, nil, schema.NewRegistry(), a, host, nil)
+
+	r.resolver = a
+	r.dispatchAction("go", nil, parser.Pos{})
+	r.resolver = b // 模拟随后渲染了另一个视图
+	for _, fn := range deferred {
+		fn()
+	}
+	if len(calls) != 1 || calls[0] != "A:go" {
+		t.Fatalf("动作应路由到视图 A，实际 %v", calls)
+	}
 }
 
 // TestLogErrorConcurrent 测试 logError 并发安全。

@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"unicode"
 
 	"github.com/xuejike/mygo-dsl/internal/strutil"
 )
@@ -70,11 +69,6 @@ type ComponentMeta struct {
 	// RenderIdx Render 方法索引（-1 表示无）。
 	RenderIdx int
 }
-
-// colorType 缓存 ui.Color 的类型标识（避免每帧比较）。
-// 由于 reflectmeta 不直接依赖 ui 包，这里用字符串匹配。
-// 实际判断由渲染器通过 PropMeta.Convert == ConvertColor 处理。
-var colorTypeName = "ui.Color"
 
 // Build 扫描结构体类型，构建 ComponentMeta。
 // t 必须是结构体类型（非指针）。
@@ -258,16 +252,4 @@ func ClearElementMethods() {
 	elementMethodCacheMu.Lock()
 	elementMethodCache = make(map[reflect.Type]map[string]reflect.Method)
 	elementMethodCacheMu.Unlock()
-}
-
-// toKebabCase 将 PascalCase 转为 kebab-case。
-func toKebabCase(s string) string {
-	var result []rune
-	for i, r := range s {
-		if i > 0 && r >= 'A' && r <= 'Z' {
-			result = append(result, '-')
-		}
-		result = append(result, unicode.ToLower(r))
-	}
-	return string(result)
 }

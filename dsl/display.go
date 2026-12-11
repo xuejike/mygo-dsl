@@ -48,7 +48,7 @@ func NewDisplayManager(recreate func(d mygo.Display) *mygo.Window) *DisplayManag
 func (dm *DisplayManager) Show() {
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
-	
+
 	target := display.TargetDisplay()
 
 	// 首次显示：创建初始窗口
@@ -67,8 +67,8 @@ func (dm *DisplayManager) Show() {
 
 	// 同缩放：移动窗口
 	w := dm.mgr.CurrentWindow()
-	x := target.WorkArea.X + (target.WorkArea.Width-w.Bounds().Width) / 2
-	y := target.WorkArea.Y + (target.WorkArea.Height-w.Bounds().Height) / 3
+	x := target.WorkArea.X + (target.WorkArea.Width-w.Bounds().Width)/2
+	y := target.WorkArea.Y + (target.WorkArea.Height-w.Bounds().Height)/3
 	w.SetBounds(mygo.Rectangle{
 		X:      x,
 		Y:      y,
@@ -83,7 +83,7 @@ func (dm *DisplayManager) Show() {
 func (dm *DisplayManager) Toggle() {
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
-	
+
 	w := dm.mgr.CurrentWindow()
 	if w == nil {
 		dm.mu.Unlock()

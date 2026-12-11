@@ -89,7 +89,7 @@ func (vm *SettingsVM) OnQueryChanged()     {} // query 变化后帧末自动回�
 - 命名：首字母小写；连续大写整体小写（URL→url），混合保留（HTTPServer→httpServer）。
 - 方法名同样首字母小写后供模板调用；float64 实参按方法签名自动收窄为 int 等。
 - 特殊字段类型：`ui.ListState`（list state）、`ui.Handle`（text-input bind）、`func(int) any`（list key）、`func(int) string`（list label）。
-- 变更回调名：`On` + 模板字段名首字母大写 + `Changed`。
+- 变更回调名：`On` + 字段名首字母大写 + `Changed`（P0-7 修复：按方法名反向推导匹配，支持 `URL`→`OnURLChanged` 等惯用 Go 命名）。
 - 非宽松模式下绑定了任意 ViewModel 时，所有视图都必须绑定；预览/免绑定场景用 `dsl.WithLenient()`。
 
 ## Host 与自定义组件

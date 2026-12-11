@@ -18,7 +18,7 @@ uintptr_t get_foreground_monitor() {
     if (!frontWindow) {
         return 0;
     }
-    
+
     // 使用 NSScreen 获取显示器 ID（D2 修复）
     NSScreen *screen = [frontWindow screen];
     if (!screen) {

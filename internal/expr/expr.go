@@ -3,6 +3,7 @@ package expr
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ func Compile(src string) (expr Expr, err error) {
 			err = fmt.Errorf("表达式解析 panic: %v", r)
 		}
 	}()
-	
+
 	l := &lexer{src: src}
 	tokens, err := l.tokenize()
 	if err != nil {
@@ -63,21 +64,21 @@ const (
 	tokStar
 	tokSlash
 	tokPercent
-	tokEq      // ==
-	tokNeq     // !=
-	tokLt      // <
-	tokLte     // <=
-	tokGt      // >
-	tokGte     // >=
-	tokAnd     // &&
-	tokOr      // ||
-	tokNot     // !
+	tokEq       // ==
+	tokNeq      // !=
+	tokLt       // <
+	tokLte      // <=
+	tokGt       // >
+	tokGte      // >=
+	tokAnd      // &&
+	tokOr       // ||
+	tokNot      // !
 	tokQuestion // ?
-	tokColon   // :
-	tokDot     // .
-	tokComma   // ,
-	tokLParen  // (
-	tokRParen  // )
+	tokColon    // :
+	tokDot      // .
+	tokComma    // ,
+	tokLParen   // (
+	tokRParen   // )
 	tokLBracket // [
 	tokRBracket // ]
 )
@@ -350,7 +351,7 @@ func (p *exprParser) parseTernary() (Expr, error) {
 		return nil, err
 	}
 	defer p.decDepth()
-	
+
 	cond, err := p.parseOr()
 	if err != nil {
 		return nil, err
@@ -654,26 +655,27 @@ func (e *binaryExpr) Eval(ctx Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// P2 修复：|| 和 && 返回操作数值而非 bool（与 Vue/JS 语义一致）
 	// 短路求值
 	if e.op == "&&" {
-		if !toBool(l) {
-			return false, nil
+		if !ToBool(l) {
+			return l, nil // 返回左操作数（falsy 值）
 		}
 		r, err := e.right.Eval(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return toBool(r), nil
+		return r, nil // 返回右操作数
 	}
 	if e.op == "||" {
-		if toBool(l) {
-			return true, nil
+		if ToBool(l) {
+			return l, nil // 返回左操作数（truthy 值）
 		}
 		r, err := e.right.Eval(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return toBool(r), nil
+		return r, nil // 返回右操作数
 	}
 	r, err := e.right.Eval(ctx)
 	if err != nil {
@@ -695,9 +697,9 @@ func (e *unaryExpr) Eval(ctx Context) (any, error) {
 	}
 	switch e.op {
 	case "!":
-		return !toBool(v), nil
+		return !ToBool(v), nil
 	case "-":
-		f, ok := toFloat(v)
+		f, ok := ToFloat(v)
 		if !ok {
 			return nil, fmt.Errorf("一元 - 需要数字")
 		}
@@ -708,9 +710,9 @@ func (e *unaryExpr) Eval(ctx Context) (any, error) {
 func (e *unaryExpr) String() string { return fmt.Sprintf("(%s%s)", e.op, e.operand) }
 
 type ternaryExpr struct {
-	cond   Expr
-	then   Expr
-	else_  Expr
+	cond  Expr
+	then  Expr
+	else_ Expr
 }
 
 func (e *ternaryExpr) Eval(ctx Context) (any, error) {
@@ -718,7 +720,7 @@ func (e *ternaryExpr) Eval(ctx Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if toBool(c) {
+	if ToBool(c) {
 		return e.then.Eval(ctx)
 	}
 	return e.else_.Eval(ctx)
@@ -738,6 +740,10 @@ func (e *memberExpr) Eval(ctx Context) (any, error) {
 	// 支持 theme.xxx 等成员访问
 	if m, ok := obj.(MemberAccessor); ok {
 		return m.GetMember(e.name)
+	}
+	// 回退：struct / *struct / map[string]T 通过反射取成员（如 v-for 的元素）
+	if v, ok, err := reflectMember(obj, e.name); ok || err != nil {
+		return v, err
 	}
 	return nil, fmt.Errorf("类型不支持成员访问 .%s", e.name)
 }
@@ -814,25 +820,55 @@ type MethodCaller interface {
 
 // 辅助函数
 
-func toBool(v any) bool {
+// ToBool 统一真值规则（P2 修复：与 render.toBool 保持一致，支持所有数值类型）。
+func ToBool(v any) bool {
 	switch val := v.(type) {
 	case bool:
 		return val
 	case float64:
 		return val != 0
+	case float32:
+		return val != 0
 	case int:
+		return val != 0
+	case int8:
+		return val != 0
+	case int16:
+		return val != 0
+	case int32:
+		return val != 0
+	case int64:
+		return val != 0
+	case uint:
+		return val != 0
+	case uint8:
+		return val != 0
+	case uint16:
+		return val != 0
+	case uint32:
+		return val != 0
+	case uint64:
 		return val != 0
 	case string:
 		return val != ""
 	case nil:
 		return false
 	default:
-		return true
+		// 使用反射检查零值
+		rv := reflect.ValueOf(v)
+		switch rv.Kind() {
+		case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func:
+			return !rv.IsNil()
+		case reflect.Struct:
+			return true // 非空结构体为 true
+		default:
+			return true
+		}
 	}
 }
 
-// toFloat 将各种数值类型转换为 float64（E2 修复：支持所有数值类型）。
-func toFloat(v any) (float64, bool) {
+// ToFloat 将各种数值类型转换为 float64（E2 修复：支持所有数值类型）。
+func ToFloat(v any) (float64, bool) {
 	switch val := v.(type) {
 	case float64:
 		return val, true
@@ -888,8 +924,8 @@ func evalBinary(op string, l, r any) (any, error) {
 		return !eq, nil
 	}
 	// 数字运算
-	lf, lok := toFloat(l)
-	rf, rok := toFloat(r)
+	lf, lok := ToFloat(l)
+	rf, rok := ToFloat(r)
 	if !lok || !rok {
 		return nil, fmt.Errorf("运算符 %s 需要数字操作数", op)
 	}
@@ -909,7 +945,11 @@ func evalBinary(op string, l, r any) (any, error) {
 		if rf == 0 {
 			return nil, fmt.Errorf("除以零")
 		}
-		return float64(int(lf) % int(rf)), nil
+		// 使用 math.Mod，避免 int(rf)==0（如 rf=0.5）时触发运行时 panic
+		if math.IsNaN(lf) || math.IsNaN(rf) || math.IsInf(lf, 0) {
+			return nil, fmt.Errorf("取模运算数无效")
+		}
+		return math.Mod(lf, rf), nil
 	case "<":
 		return lf < rf, nil
 	case "<=":
@@ -954,12 +994,114 @@ func isEqual(l, r any) (bool, error) {
 	}
 
 	// 数值比较：归一化为 float64
-	lf, lfok := toFloat(l)
-	rf, rfok := toFloat(r)
+	lf, lfok := ToFloat(l)
+	rf, rfok := ToFloat(r)
 	if lfok && rfok {
 		return lf == rf, nil
 	}
 
 	// 其他类型使用 reflect.DeepEqual
 	return reflect.DeepEqual(l, r), nil
+}
+
+// reflectMember 对 struct、*struct、map[string]T 做成员访问。
+// 字段查找顺序：精确名 → 首字母大写 → mgv tag 名 → 忽略大小写。
+// 第二个返回值表示 obj 是否属于可处理的类型。
+func reflectMember(obj any, name string) (any, bool, error) {
+	rv := reflect.ValueOf(obj)
+	for rv.IsValid() && (rv.Kind() == reflect.Ptr || rv.Kind() == reflect.Interface) {
+		if rv.IsNil() {
+			return nil, true, fmt.Errorf("空值不支持成员访问 .%s", name)
+		}
+		rv = rv.Elem()
+	}
+	if !rv.IsValid() {
+		return nil, false, nil
+	}
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.Type().Key().Kind() != reflect.String {
+			return nil, false, nil
+		}
+		mv := rv.MapIndex(reflect.ValueOf(name).Convert(rv.Type().Key()))
+		if !mv.IsValid() {
+			return nil, true, fmt.Errorf("map 中没有键 %q", name)
+		}
+		return mv.Interface(), true, nil
+	case reflect.Struct:
+		t := rv.Type()
+		idx := -1
+		for i := 0; i < t.NumField() && idx < 0; i++ {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			if f.Name == name {
+				idx = i
+			}
+		}
+		for i := 0; i < t.NumField() && idx < 0; i++ {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			tag := strings.SplitN(f.Tag.Get("mgv"), ",", 2)[0]
+			if (tag != "" && tag == name) || strings.EqualFold(f.Name, name) {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			return nil, true, fmt.Errorf("结构体 %s 没有字段 %q", t.Name(), name)
+		}
+		return rv.Field(idx).Interface(), true, nil
+	}
+	return nil, false, nil
+}
+
+// Refs 返回表达式引用的变量名与函数名（去重，按首次出现顺序）。
+// 成员访问 a.b 只记录根变量 a；方法调用 a.m() 记录根变量 a，不记录 m。
+func Refs(e Expr) (vars, funcs []string) {
+	seenV, seenF := map[string]bool{}, map[string]bool{}
+	var walk func(Expr)
+	walk = func(x Expr) {
+		switch n := x.(type) {
+		case *identExpr:
+			if !seenV[n.name] {
+				seenV[n.name] = true
+				vars = append(vars, n.name)
+			}
+		case *binaryExpr:
+			walk(n.left)
+			walk(n.right)
+		case *unaryExpr:
+			walk(n.operand)
+		case *ternaryExpr:
+			walk(n.cond)
+			walk(n.then)
+			walk(n.else_)
+		case *memberExpr:
+			walk(n.obj)
+		case *methodCallExpr:
+			walk(n.obj)
+			for _, a := range n.args {
+				walk(a)
+			}
+		case *callExpr:
+			if !seenF[n.name] {
+				seenF[n.name] = true
+				funcs = append(funcs, n.name)
+			}
+			for _, a := range n.args {
+				walk(a)
+			}
+		case *arrayExpr:
+			for _, el := range n.elems {
+				walk(el)
+			}
+		}
+	}
+	if e != nil {
+		walk(e)
+	}
+	return vars, funcs
 }

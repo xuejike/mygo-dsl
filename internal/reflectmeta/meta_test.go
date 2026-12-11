@@ -195,24 +195,3 @@ func TestGet_Cache(t *testing.T) {
 		t.Error("Get should dereference pointer type")
 	}
 }
-
-// TestToKebabCase 测试 kebab-case 转换
-func TestToKebabCase(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"Text", "text"},
-		{"FontSize", "font-size"},
-		{"ClipId", "clip-id"},
-		{"OnTap", "on-tap"},
-		{"", ""},
-	}
-
-	for _, tt := range tests {
-		result := toKebabCase(tt.input)
-		if result != tt.expected {
-			t.Errorf("toKebabCase(%q) = %q, want %q", tt.input, result, tt.expected)
-		}
-	}
-}

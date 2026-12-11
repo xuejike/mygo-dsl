@@ -69,8 +69,8 @@ volume > 80 ? '过大' : '正常'
 ```js
 t('settings.title')        // Host.Translate 注册的翻译函数
 t('items.count', len(list))// 带格式化参数
-range(10)                  // 生成 [0..9]，需 host.RegisterBuiltinFunctions()
-len(items)                 // 切片/数组/映射/字符串长度
+range(10)                  // 生成 [0..9]（P0-4 修复：内置函数，无需 Host 注册）
+len(items)                 // 切片/数组/映射/字符串长度（P0-4 修复：内置函数，无需 Host 注册）
 formatSize(bytes)          // ViewModel 的带返回值方法
 ```
 

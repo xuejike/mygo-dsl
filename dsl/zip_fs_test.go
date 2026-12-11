@@ -201,8 +201,8 @@ func TestZipFSMultipleViews(t *testing.T) {
 
 	// 添加多个模板文件
 	views := map[string]string{
-		"views/home.mgv": `<template name="home"><text>首页</text></template>`,
-		"views/about.mgv": `<template name="about"><text>关于</text></template>`,
+		"views/home.mgv":    `<template name="home"><text>首页</text></template>`,
+		"views/about.mgv":   `<template name="about"><text>关于</text></template>`,
 		"views/contact.mgv": `<template name="contact"><text>联系</text></template>`,
 	}
 

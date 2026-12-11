@@ -198,7 +198,7 @@ func TestSpecValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fsys := fstest.MapFS{"v.mgv": {Data: []byte(tc.src)}}
 			doc, err := Load(fsys, []string{"v.mgv"}, WithLenient())
-			
+
 			if tc.wantErr != "" {
 				// 期望错误的情况
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {

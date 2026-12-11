@@ -12,7 +12,7 @@ import (
 // 当窗口需要跨不同 DPI 的屏幕显示时，Manager 检测缩放变化并通知宿主重建窗口，
 // 避免 DWM 在移动过程中拉伸旧 DPI 的位图。
 type Manager struct {
-	mu           sync.Mutex // D3: 保护并发访问
+	mu sync.Mutex // D3: 保护并发访问
 	// currentScale 记录当前窗口创建时所在屏幕的缩放因子。
 	currentScale float64
 	// recreate 是宿主提供的窗口重建回调。
@@ -74,21 +74,33 @@ func (m *Manager) NeedsRecreate(target mygo.Display) bool {
 // 销毁旧窗口，调用 recreate 回调创建新窗口，返回新窗口。
 // 新窗口应 Hidden: true 创建，调用方负责在内容就绪后 Show。
 // A4 修复：提供 OnRecreate 钩子，允许宿主在重建后重新绑定 Document。
+// P1-10 修复：释放锁后再调用回调，避免回调再入时死锁。
 func (m *Manager) Recreate(target mygo.Display) *mygo.Window {
 	m.mu.Lock()
 	oldWindow := m.currentWindow
-	defer m.mu.Unlock()
+	m.mu.Unlock()
+
+	// 销毁旧窗口（无锁）
 	if oldWindow != nil {
 		oldWindow.Destroy()
 	}
+
+	// 创建新窗口（无锁）
 	newWindow := m.recreate(target)
+
+	// 更新状态（加锁）
+	m.mu.Lock()
 	m.currentWindow = newWindow
 	m.currentScale = target.ScaleFactor
 	m.initialized = true
-	// A4 修复：调用 OnRecreate 钩子
-	if m.onRecreate != nil {
-		m.onRecreate(oldWindow, newWindow)
+	onRecreate := m.onRecreate
+	m.mu.Unlock()
+
+	// 调用 OnRecreate 钩子（无锁）
+	if onRecreate != nil {
+		onRecreate(oldWindow, newWindow)
 	}
+
 	return newWindow
 }
 

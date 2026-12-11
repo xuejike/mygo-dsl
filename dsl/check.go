@@ -1,7 +1,13 @@
 package dsl
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
+
+	"github.com/xuejike/mygo-dsl/dsl/ext"
+	"github.com/xuejike/mygo-dsl/internal/expr"
+	"github.com/xuejike/mygo-dsl/internal/render"
 )
 
 // Schema 定义模板中可用的变量与动作集合。
@@ -14,11 +20,12 @@ type Schema struct {
 type CheckOption func(*checkConfig)
 
 type checkConfig struct {
-	schema    *Schema
-	lenient   bool
-	strictNs  bool
-	locales   string
-	source    string
+	schema      *Schema
+	lenient     bool
+	strictNs    bool
+	strictProps bool
+	locales     string
+	source      string
 }
 
 // WithSchema 设置校验用的 Schema。
@@ -28,29 +35,38 @@ func WithSchema(s Schema) CheckOption {
 	}
 }
 
-// WithCheckLenient 启用宽松模式。
+// WithCheckLenient 保留以兼容旧代码。
+//
+// Deprecated: Check 始终以宽松模式加载（不要求绑定 ViewModel），此选项无效果。
 func WithCheckLenient() CheckOption {
 	return func(c *checkConfig) {
 		c.lenient = true
 	}
 }
 
-// WithStrictNs 启用严格命名空间检查。
-// K2 修复：添加未实现警告。
+// WithStrictNs 保留以兼容旧代码。
+//
+// Deprecated: 命名空间校验在 Load 阶段始终严格执行（未声明的命名空间、
+// 越权前缀都会报错），此选项无效果。
 func WithStrictNs() CheckOption {
 	return func(c *checkConfig) {
 		c.strictNs = true
-		// TODO: 实现严格命名空间检查
 	}
 }
 
-// WithCheckLocales 设置多语言目录。
-// K2 修复：添加未实现警告。
+// WithCheckStrictProps 让 Check 把"组件未声明的属性"当作错误（默认只是警告）。
+func WithCheckStrictProps() CheckOption {
+	return func(c *checkConfig) {
+		c.strictProps = true
+	}
+}
+
+// WithCheckLocales 设置多语言目录，Check 时会加载并校验消息文件。
+// dir 是 fsys 中的子目录，source 是源语言（空则为 "en"）。
 func WithCheckLocales(dir, source string) CheckOption {
 	return func(c *checkConfig) {
 		c.locales = dir
 		c.source = source
-		// TODO: 实现多语言校验
 	}
 }
 
@@ -70,9 +86,14 @@ func Check(fsys fs.FS, files []string, opts ...CheckOption) *CheckResult {
 	result := &CheckResult{}
 
 	// 构建 Load 选项
+	// Check 默认使用宽松模式，因为它是验证工具，不要求绑定 ViewModel
 	var loadOpts []LoadOption
-	if cfg.lenient {
-		loadOpts = append(loadOpts, WithLenient())
+	loadOpts = append(loadOpts, WithLenient())
+	if cfg.strictProps {
+		loadOpts = append(loadOpts, WithStrictProps())
+	}
+	if cfg.locales != "" {
+		loadOpts = append(loadOpts, WithLocales(cfg.locales, cfg.source))
 	}
 
 	// 尝试加载
@@ -97,30 +118,143 @@ func Check(fsys fs.FS, files []string, opts ...CheckOption) *CheckResult {
 	return result
 }
 
-// checkSchemaRefsFromDoc 校验文档中引用的变量与动作是否在 Schema 中（K1 修复）。
-// 当前为基础实现：检查 Schema 中声明的变量/动作是否有明显未使用的情况。
-// 完整的表达式级引用检查需要遍历 AST，后续可扩展。
+// 校验时隐式可用的变量、函数与动作（渲染器内置或由组件作用域提供）。
+var (
+	implicitVars    = map[string]bool{"theme": true, "i": true, "item": true, "row": true, "col": true, "index": true}
+	implicitFuncs   = map[string]bool{"t": true, "len": true, "range": true, "icon": true}
+	implicitActions = map[string]bool{"toggle": true}
+)
+
+// checkSchemaRefsFromDoc 遍历全部视图，校验表达式引用的变量、函数与动作是否在 Schema 中。
+// v-for 变量与模板内组件的 prop 视为已声明。
 func checkSchemaRefsFromDoc(doc *Document, schema *Schema) []error {
-	var errs []error
-
-	// 基础检查：Schema 中声明的变量和动作应该非空
-	// 更深层的表达式分析需要遍历渲染树的 AST
-	if len(schema.Vars) == 0 && len(schema.Actions) == 0 {
-		// Schema 为空，跳过检查
+	if doc == nil || (len(schema.Vars) == 0 && len(schema.Actions) == 0) {
 		return nil
 	}
-
-	// 检查文档是否有内容
-	if doc == nil {
-		return nil
+	vars := map[string]bool{}
+	for _, v := range schema.Vars {
+		vars[v] = true
 	}
+	actions := map[string]bool{}
+	for _, a := range schema.Actions {
+		actions[a] = true
+	}
+	c := &schemaChecker{vars: vars, actions: actions, seen: map[string]bool{}, doc: doc}
+	for _, name := range doc.Views() {
+		c.walk(doc.views[name].Root, map[string]bool{})
+	}
+	for _, s := range doc.shortcuts {
+		c.expr(s.WhenExpr, s.Action, nil)
+		c.action(s.ActionName, s.Action, nil)
+		for _, e := range s.ActionArgExprs {
+			c.expr(e, s.Action, nil)
+		}
+	}
+	return c.errs
+}
 
-	// 这里预留完整的 AST 遍历检查
-	// 需要遍历 doc.views 中的 render.View，检查每个 render.Node 的属性表达式
-	// 对于每个表达式中的变量引用，检查是否在 schema.Vars + builtinVars 中
-	// 对于每个动作引用，检查是否在 schema.Actions 中
+type schemaChecker struct {
+	doc           *Document
+	vars, actions map[string]bool
+	seen          map[string]bool
+	errs          []error
+}
 
-	return errs
+func (c *schemaChecker) report(pos any, format string, args ...any) {
+	msg := fmt.Sprintf("%v: "+format, append([]any{pos}, args...)...)
+	if c.seen[msg] {
+		return
+	}
+	c.seen[msg] = true
+	c.errs = append(c.errs, errors.New(msg))
+}
+
+func (c *schemaChecker) expr(e expr.Expr, pos any, local map[string]bool) {
+	if e == nil {
+		return
+	}
+	vs, fs := expr.Refs(e)
+	for _, v := range vs {
+		if !c.vars[v] && !implicitVars[v] && !local[v] {
+			c.report(pos, "变量 %q 不在 Schema 中", v)
+		}
+	}
+	for _, f := range fs {
+		if !c.vars[f] && !implicitFuncs[f] {
+			c.report(pos, "函数 %q 不在 Schema 中", f)
+		}
+	}
+}
+
+func (c *schemaChecker) action(name string, pos any, local map[string]bool) {
+	if name == "" || implicitActions[name] || c.actions[name] {
+		return
+	}
+	c.report(pos, "动作 %q 不在 Schema 中", name)
+}
+
+func (c *schemaChecker) walk(n *render.Node, local map[string]bool) {
+	if n == nil {
+		return
+	}
+	// 作用域：复制后追加 v-for 变量与模板内组件 prop
+	scope := make(map[string]bool, len(local)+4)
+	for k := range local {
+		scope[k] = true
+	}
+	if n.VFor != nil {
+		c.expr(n.VFor.Expr, n.Pos, local)
+		for _, v := range []string{n.VFor.Var, n.VFor.Index, n.VFor.Item} {
+			if v != "" {
+				scope[v] = true
+			}
+		}
+	}
+	c.expr(n.VIf, n.Pos, local)
+	c.expr(n.VElseIf, n.Pos, local)
+	c.expr(n.IDExpr, n.Pos, scope)
+	for _, vm := range n.VModels {
+		if !c.vars[vm.Field] && !scope[vm.Field] {
+			c.report(vm.Pos, "v-model 字段 %q 不在 Schema 中", vm.Field)
+		}
+	}
+	for _, it := range n.Interpolations {
+		c.expr(it.Expr, n.Pos, scope)
+	}
+	for _, a := range n.Attrs {
+		if a.IsEvent {
+			c.action(a.EventName, a.Pos, scope)
+			for _, e := range a.EventArgExprs {
+				c.expr(e, a.Pos, scope)
+			}
+			continue
+		}
+		c.expr(a.Expr, a.Pos, scope)
+	}
+	for _, ch := range n.Children {
+		c.walk(ch, scope)
+	}
+	if n.IsTemplateComp && n.TemplateRoot != nil {
+		inner := map[string]bool{}
+		// 组件声明的全部 prop 与 emit（含使用处未传的可选项）
+		if _, name := ext.SplitTag(n.Tag); c.doc != nil {
+			if pc := c.doc.components[name]; pc != nil {
+				for _, p := range pc.Props {
+					inner[p.Name] = true
+				}
+				for _, em := range pc.Emits {
+					inner[em] = true
+				}
+			}
+		}
+		for name := range n.TemplateProps {
+			inner[name] = true
+		}
+		for name := range n.TemplateEmits {
+			inner[name] = true
+		}
+		c.walk(n.TemplateRoot, inner)
+	}
 }
 
 // closestString 在候选中找编辑距离 ≤2 的近似名。

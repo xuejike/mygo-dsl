@@ -155,7 +155,7 @@ func TestAllComponentsAggregate(t *testing.T) {
 			if tt.vm != nil {
 				doc, err = Load(fsys, []string{"t.mgv"}, WithViewModel("t", tt.vm))
 			} else {
-				doc, err = Load(fsys, []string{"t.mgv"})
+				doc, err = Load(fsys, []string{"t.mgv"}, WithLenient())
 			}
 
 			if err != nil {
@@ -194,7 +194,7 @@ func TestIconWithSVG(t *testing.T) {
 	src := `<template name="t"><icon name="test-icon" size="16" /></template>`
 	fsys := fstest.MapFS{"t.mgv": &fstest.MapFile{Data: []byte(src)}}
 
-	doc, err := Load(fsys, []string{"t.mgv"}, WithHost(host))
+	doc, err := Load(fsys, []string{"t.mgv"}, WithHost(host), WithLenient())
 	if err != nil {
 		t.Fatalf("加载失败: %v", err)
 	}
@@ -208,21 +208,21 @@ func TestIconWithSVG(t *testing.T) {
 // TestComponentCategories 按分类统计组件数量。
 func TestComponentCategories(t *testing.T) {
 	categories := map[string][]string{
-		"布局":     {"column", "row", "grid", "box", "scroll", "scroll-both", "scroll-horizontal", "spacer", "divider", "toolbar", "split"},
-		"表单":     {"form", "field", "fieldset"},
+		"布局":    {"column", "row", "grid", "box", "scroll", "scroll-both", "scroll-horizontal", "spacer", "divider", "toolbar", "split"},
+		"表单":    {"form", "field", "fieldset"},
 		"文本与媒体": {"text", "link", "editable-text", "rich-text", "icon", "image"},
-		"控件":     {"button", "primary-button", "switch", "tabs", "number-input"},
+		"控件":    {"button", "primary-button", "switch", "tabs", "number-input"},
 		"按钮与菜单": {"menu-button", "popover-menu-button", "split-button", "primary-split-button", "menu-item", "menu-separator"},
-		"浮层":     {"popover", "modal", "alert-dialog", "anchor", "content"},
+		"浮层":    {"popover", "modal", "alert-dialog", "anchor", "content"},
 		"折叠与导航": {"accordion", "accordion-item", "collapsible", "breadcrumbs", "sidebar", "sidebar-item", "sidebar-section", "tree", "tree-item", "find-bar", "back-button", "forward-button"},
-		"数据":     {"table", "grid-view", "column-def", "cell", "outline", "outline-table"},
-		"指示":     {"progress", "spinner", "meter", "badge", "avatar"},
-		"数值":     {"slider", "range-slider", "step-slider", "stepper", "rating"},
-		"选择":     {"checkbox", "checkbox-state", "checkbox-group", "radio", "radio-group", "toggle", "toggle-group", "segmented", "select", "combobox"},
-		"输入":     {"text-input", "text-area", "search-field", "autocomplete", "token-field", "decimal-input", "date-input", "time-input", "calendar", "color-picker", "color-well"},
-		"列表":     {"list", "item", "empty"},
-		"通知":     {"toast"},
-		"结构":     {"tab"},
+		"数据":    {"table", "grid-view", "column-def", "cell", "outline", "outline-table"},
+		"指示":    {"progress", "spinner", "meter", "badge", "avatar"},
+		"数值":    {"slider", "range-slider", "step-slider", "stepper", "rating"},
+		"选择":    {"checkbox", "checkbox-state", "checkbox-group", "radio", "radio-group", "toggle", "toggle-group", "segmented", "select", "combobox"},
+		"输入":    {"text-input", "text-area", "search-field", "autocomplete", "token-field", "decimal-input", "date-input", "time-input", "calendar", "color-picker", "color-well"},
+		"列表":    {"list", "item", "empty"},
+		"通知":    {"toast"},
+		"结构":    {"tab"},
 	}
 
 	total := 0

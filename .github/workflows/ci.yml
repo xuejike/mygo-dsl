@@ -11,26 +11,31 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        go: ['1.21', '1.22']
     runs-on: ${{ matrix.os }}
-    
+
     steps:
     - uses: actions/checkout@v4
-    
+
+    # Go 版本以 go.mod 为准，避免与 CI 矩阵漂移
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v5
       with:
-        go-version: ${{ matrix.go }}
-    
+        go-version-file: go.mod
+
     - name: Build
       run: go build ./...
-    
+
+    - name: Format check
+      if: matrix.os == 'ubuntu-latest'
+      run: |
+        test -z "$(gofmt -l .)" || { echo "以下文件未格式化："; gofmt -l .; exit 1; }
+
     - name: Vet
       run: go vet ./...
-    
+
     - name: Test
       run: go test ./...
-    
+
     - name: Cross-compile (Linux)
       if: matrix.os == 'ubuntu-latest'
       run: |
@@ -42,11 +47,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
-    
+
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v5
       with:
-        go-version: '1.22'
-    
+        go-version-file: go.mod
+
+    # -race 需要 cgo 与 C 编译器
     - name: Test with race detector
-      run: go test -race ./...
+      env:
+        CGO_ENABLED: "1"
+      run: go test -race ./dsl/... ./internal/...
+
+  staticcheck:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: go.mod
+
+    - name: Staticcheck
+      run: |
+        go install honnef.co/go/tools/cmd/staticcheck@latest
+        staticcheck ./...

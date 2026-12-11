@@ -17,7 +17,7 @@ void raise_window(unsigned long hwnd) {
     if (!dpy) {
         return;
     }
-    
+
     Window w = (Window)hwnd;
     XRaiseWindow(dpy, w);
     XSetInputFocus(dpy, w, RevertToPointerRoot, CurrentTime);

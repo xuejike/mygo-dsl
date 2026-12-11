@@ -62,7 +62,7 @@ func NewHost() *Host
 | --- | --- |
 | `Translate(fn func(key string, args ...any) string)` | 注册翻译函数，模板中为 `t()` |
 | `RegisterBuiltinFunctions()` | 注册 `range(n)` / `len(x)` |
-| `Theme(name string, fn func())` | 注册主题应用函数（预留） |
+| `Theme(name string, fn func(*ui.Context))` | 注册主题应用函数 |
 | `Icon(name string, svg any)` | 注册命名图标（`*ui.SVG`） |
 | `Image(name string, fn any)` | 注册命名位图源 |
 | `Bind(name string, ptr any) error` | 注册全局变量 |

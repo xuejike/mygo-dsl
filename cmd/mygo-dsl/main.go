@@ -21,7 +21,7 @@ func main() {
 	switch os.Args[1] {
 	case "check":
 		if len(os.Args) < 3 {
-			fmt.Fprintln(os.Stderr, "用法: mygo-dsl check [--lenient] [--schema file.json] [--strict-ns] <file.mgv...>")
+			fmt.Fprintln(os.Stderr, "用法: mygo-dsl check [--lenient] [--schema file.json] [--strict-ns] [--strict-props] <file.mgv...>")
 			os.Exit(1)
 		}
 		os.Exit(checkCommand(os.Args[2:]))
@@ -109,10 +109,11 @@ func inspectCommand(args []string) int {
 // checkCommand 处理 check 子命令。
 func checkCommand(args []string) int {
 	var (
-		lenient  bool
-		schema   string
-		strictNs bool
-		files    []string
+		lenient     bool
+		schema      string
+		strictNs    bool
+		strictProps bool
+		files       []string
 	)
 
 	// 解析选项
@@ -130,6 +131,8 @@ func checkCommand(args []string) int {
 			schema = args[i]
 		case "--strict-ns":
 			strictNs = true
+		case "--strict-props":
+			strictProps = true
 		default:
 			if strings.HasPrefix(arg, "-") {
 				fmt.Fprintf(os.Stderr, "未知选项: %s\n", arg)
@@ -144,11 +147,11 @@ func checkCommand(args []string) int {
 		return 1
 	}
 
-	return checkFiles(files, lenient, schema, strictNs)
+	return checkFiles(files, lenient, schema, strictNs, strictProps)
 }
 
 // checkFiles 校验 .mgv 文件。
-func checkFiles(files []string, lenient bool, schemaFile string, strictNs bool) int {
+func checkFiles(files []string, lenient bool, schemaFile string, strictNs, strictProps bool) int {
 	failed := false
 
 	// 构建 Check 选项
@@ -158,6 +161,9 @@ func checkFiles(files []string, lenient bool, schemaFile string, strictNs bool) 
 	}
 	if strictNs {
 		opts = append(opts, dsl.WithStrictNs())
+	}
+	if strictProps {
+		opts = append(opts, dsl.WithCheckStrictProps())
 	}
 
 	// 加载 Schema

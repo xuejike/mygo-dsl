@@ -13,7 +13,8 @@ import (
 type Manager struct {
 	fsys  fs.FS
 	mu    sync.RWMutex
-	cache map[string]any // 路径 -> 已解码的资源
+	cache map[string]any  // 路径 -> 已解码的资源
+	svgs  map[string]bool // Resolve 阶段记录的被引用 SVG 路径
 }
 
 // New 创建资源管理器。
@@ -21,6 +22,7 @@ func New(fsys fs.FS) *Manager {
 	return &Manager{
 		fsys:  fsys,
 		cache: make(map[string]any),
+		svgs:  make(map[string]bool),
 	}
 }
 
@@ -59,6 +61,11 @@ func (m *Manager) Resolve(srcPath string, refFile string) (string, error) {
 		return "", fmt.Errorf("资源不存在：%q（解析为 %q）", srcPath, resolved)
 	}
 
+	if ext == ".svg" {
+		m.mu.Lock()
+		m.svgs[resolved] = true
+		m.mu.Unlock()
+	}
 	return resolved, nil
 }
 
@@ -108,4 +115,35 @@ func (m *Manager) AllSVGs() map[string][]byte {
 		return nil
 	})
 	return result
+}
+
+// ReferencedSVGs 只返回模板中通过 Resolve 引用过的 SVG（路径到内容）。
+// 与 AllSVGs 不同，它不会遍历整个文件系统，适合 fsys 根目录很大的场景。
+func (m *Manager) ReferencedSVGs() map[string][]byte {
+	m.mu.RLock()
+	paths := make([]string, 0, len(m.svgs))
+	for p := range m.svgs {
+		paths = append(paths, p)
+	}
+	m.mu.RUnlock()
+	result := make(map[string][]byte, len(paths))
+	for _, p := range paths {
+		if data, err := m.LoadSVG(p); err == nil {
+			result[p] = data
+		}
+	}
+	return result
+}
+
+// OpenSVG 按需读取单个 SVG（用于动态 :src 在渲染期才确定路径的情况）。
+// 路径必须是合法的 fs 路径且扩展名为 .svg。
+func (m *Manager) OpenSVG(p string) ([]byte, bool) {
+	if !fs.ValidPath(p) || strings.ToLower(path.Ext(p)) != ".svg" {
+		return nil, false
+	}
+	data, err := m.LoadSVG(p)
+	if err != nil {
+		return nil, false
+	}
+	return data, true
 }

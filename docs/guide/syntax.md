@@ -137,11 +137,16 @@
 - 各组件支持的事件见 [内置组件](/guide/components)。
 
 ::: tip 线程模型与自动刷新
-事件触发时，参数在 **UI 线程**求值（恢复捕获的作用域），然后动作在**独立协程**中执行，避免阻塞 UI。动作完成（无论成功或出错）后自动请求 UI 重绘，宿主无需手动调用 `Window.Invalidate()`。
+事件触发时，参数在 **UI 线程**求值（恢复捕获的作用域）。动作的执行线程取决于配置：
+
+- **配置了 `WithWindow`**：动作在**主线程**执行（通过 `RunOnMain`），可直接修改 UI 状态。
+- **未配置 `WithWindow`**：动作在**独立协程**中执行，修改 UI 状态须经 `Window.Update()` 或 `mygo.RunOnMain()` 回到主线程。
+
+动作完成（无论成功或出错）后自动请求 UI 重绘，宿主无需手动调用 `Window.Invalidate()`。
 
 **参数表达式加载期校验**：动作参数表达式在 `dsl.Load` 阶段编译，非法表达式（如 `@click="remove(i +)"`）会在加载期报错，而非触发时才记录日志。
 
-**状态修改契约**：动作协程中修改 UI 可见状态须经 `Window.Update()` 或 `mygo.RunOnMain()` 回到主线程。DSL 内置动作（如 `toggle`）在配置了 `WithWindow` 时自动通过主线程钩子提交。详见 [自定义组件 - 事件异步分发](/guide/custom-components#事件映射规则)。
+**状态修改契约**：DSL 内置动作（如 `toggle`）在配置了 `WithWindow` 时自动通过主线程钩子提交。详见 [自定义组件 - 事件映射规则](/guide/custom-components#事件映射规则)。
 :::
 
 ::: tip 接线主线程钩子
@@ -193,6 +198,7 @@ doc, err := dsl.Load(fsys, files,
 ```
 
 ```go
+// 在 App.WhenReady 回调内创建窗口
 w := mygo.NewWindow(mygo.WindowOptions{
     Width:  400,
     Height: 300, // 初始高度，会被内容高度覆盖

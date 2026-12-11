@@ -3,7 +3,7 @@
 **mygo-dsl** 是面向 [mygo](https://github.com/egoist/mygo) 桌面 UI 框架的声明式界面 DSL。它把「界面长什么样」放进 `.mgv` 模板文件，把「状态和逻辑」留在 Go 结构体（ViewModel）里，由库负责解析、校验和渲染翻译。
 
 ::: tip 项目定位：只加 DSL，不加组件
-mygo-dsl **只是一层 DSL，不提供任何新的 UI 组件**。全部内置组件都是对 [mygo](https://github.com/egoist/mygo) `ui` 与 [onevra](https://github.com/oneo-me/onevra) 组件库既有能力的映射；[自定义组件](/guide/custom-components)也只是宿主把**自己实现的组件**接入模板的注册机制，组件本身仍由宿主实现。
+mygo-dsl **只是一层 DSL，不提供任何新的 UI 组件**。全部内置组件都是对 [mygo](https://github.com/egoist/mygo) `ui` 组件库既有能力的映射；[自定义组件](/guide/custom-components)也只是宿主把**自己实现的组件**接入模板的注册机制，组件本身仍由宿主实现。
 :::
 
 ## 为什么需要它
@@ -17,7 +17,7 @@ mygo 是即时模式（immediate mode）UI 框架：每帧用 Go 代码重新描
 mygo-dsl 的解法是引入一层 **Vue 风格的模板**：
 
 ```vue
-<template name="settings" theme="onevra">
+<template name="settings">
   <column padding="16" gap="12" fill>
     <text font-size="18">设置</text>
     <switch v-model="autoStart" label="开机自启" />
@@ -26,7 +26,7 @@ mygo-dsl 的解法是引入一层 **Vue 风格的模板**：
 </template>
 ```
 
-模板在 `dsl.Load` 阶段被解析、校验并编译成渲染树；运行时每帧调用 `doc.Render(c, "settings")`，渲染树被翻译成 mygo / onevra 的 UI 调用。**模板改了不用改 Go 代码**，配合预览器还能热重载。
+模板在 `dsl.Load` 阶段被解析、校验并编译成渲染树；运行时每帧调用 `doc.Render(c, "settings")`，渲染树被翻译成 mygo 的 UI 调用。**模板改了不用改 Go 代码**，配合预览器还能热重载。
 
 ## 架构一览
 
@@ -40,7 +40,7 @@ Go 结构体 ──▶ viewmodel（反射绑定）      ▼
                                    render.Renderer
                                         │  每帧
                                         ▼
-                              mygo ui / onevra components
+                               mygo ui components
 ```
 
 | 包 | 职责 |

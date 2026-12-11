@@ -29,8 +29,8 @@ import (
 
 // ComponentMeta 从 mygo 源码提取的组件元数据
 type ComponentMeta struct {
-	Name        string   // 构造函数名（如 Button）
-	Tag         string   // kebab-case 标签（如 button）
+	Name        string // 构造函数名（如 Button）
+	Tag         string // kebab-case 标签（如 button）
 	Props       []PropMeta
 	Events      []string
 	Constructor string // 构造函数名
@@ -39,10 +39,10 @@ type ComponentMeta struct {
 
 // PropMeta 属性元数据
 type PropMeta struct {
-	Name     string // kebab-case 属性名
-	GoName   string // Go 方法名
-	Type     string // 类型（string, bool, float64, int 等）
-	ExtType  string // ext.PropType（ext.String, ext.Bool 等）
+	Name    string // kebab-case 属性名
+	GoName  string // Go 方法名
+	Type    string // 类型（string, bool, float64, int 等）
+	ExtType string // ext.PropType（ext.String, ext.Bool 等）
 }
 
 // ModuleInfo go list -m -json 的输出
@@ -162,14 +162,17 @@ func main() {
 
 	newCount := 0
 	suppCount := 0
+	totalProps := 0
 	for _, c := range filtered {
 		if c.IsExisting {
 			suppCount++
+			totalProps += len(c.Props)
 		} else {
 			newCount++
 		}
 	}
-	fmt.Printf("生成 %d 个新组件，%d 个补充属性到 %s\n", newCount, suppCount, *out)
+	// P1-1 修复：准确输出统计信息
+	fmt.Printf("生成 %d 个新组件，%d 个已有组件共 %d 个补充属性到 %s\n", newCount, suppCount, totalProps, *out)
 }
 
 // locateModule 通过 go list 定位模块目录
@@ -205,7 +208,10 @@ func locateModule(pkg string) (string, error) {
 // scanPackage 扫描 Go 包，提取组件元数据
 func scanPackage(dir string) ([]ComponentMeta, error) {
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, dir, nil, parser.ParseComments)
+	// P1-1 修复：过滤 _test.go 文件，避免扫描测试代码
+	pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool {
+		return !strings.HasSuffix(fi.Name(), "_test.go")
+	}, parser.ParseComments)
 	if err != nil {
 		return nil, fmt.Errorf("解析包失败: %v", err)
 	}
@@ -245,12 +251,16 @@ func scanPackage(dir string) ([]ComponentMeta, error) {
 
 	// 提取构造函数（func Xxx(c *Context, ...) T）
 	var components []ComponentMeta
+	// P1-1 修复：mygo 的所有方法挂在 Element 值接收者上，
+	// 所以按返回类型（Element）查找方法，而非按构造函数名。
+	elementMethods := methods["Element"]
 	for name, fn := range funcs {
 		if !isConstructor(fn) {
 			continue
 		}
-		// 跳过有必需参数的构造函数（手写 Spec 已覆盖）
-		if hasRequiredParams(fn) {
+		// P1-1 修复：允许有额外参数（含变参）的构造函数
+		// 只跳过有非可选必需参数的（如 callback func()）
+		if hasRequiredNonOptionalParams(fn) {
 			continue
 		}
 		comp := ComponentMeta{
@@ -259,14 +269,12 @@ func scanPackage(dir string) ([]ComponentMeta, error) {
 			Constructor: name,
 		}
 
-		// 提取该类型的属性和事件方法
-		if ms, ok := methods[name]; ok {
-			for _, m := range ms {
-				if isPropMethod(m, name) {
-					comp.Props = append(comp.Props, extractProp(m))
-				} else if isEventMethod(m) {
-					comp.Events = append(comp.Events, extractEvent(m))
-				}
+		// P1-1 修复：从 Element 方法表查找属性和事件方法
+		for _, m := range elementMethods {
+			if isPropMethod(m, "Element") {
+				comp.Props = append(comp.Props, extractProp(m))
+			} else if isEventMethod(m) {
+				comp.Events = append(comp.Events, extractEvent(m))
 			}
 		}
 
@@ -331,7 +339,9 @@ func isConstructor(fn *ast.FuncDecl) bool {
 }
 
 // hasRequiredParams 判断构造函数是否有必需参数（除 *Context 外）
-// 有必需参数的构造函数需要手写 Spec，因为生成器无法推断参数值
+// 已废弃，使用 hasRequiredNonOptionalParams 代替
+//
+// Deprecated: 保留用于向后兼容
 func hasRequiredParams(fn *ast.FuncDecl) bool {
 	if fn.Type.Params == nil {
 		return false
@@ -343,6 +353,27 @@ func hasRequiredParams(fn *ast.FuncDecl) bool {
 		}
 		// 有任何额外参数都视为必需
 		return true
+	}
+	return false
+}
+
+// hasRequiredNonOptionalParams 判断构造函数是否有不可选的必需参数。
+// P1-1 修复：只跳过有 func/callback 类型参数的构造函数，
+// 允许 string/int/bool 等简单参数（如 Text(c, content)）。
+func hasRequiredNonOptionalParams(fn *ast.FuncDecl) bool {
+	if fn.Type.Params == nil {
+		return false
+	}
+	// 跳过第一个参数（*Context），检查其余参数
+	for i := range fn.Type.Params.List {
+		if i == 0 {
+			continue // 跳过 *Context
+		}
+		param := fn.Type.Params.List[i]
+		// 跳过 func/callback 类型参数（需要手写 Spec）
+		if _, isFunc := param.Type.(*ast.FuncType); isFunc {
+			return true
+		}
 	}
 	return false
 }
@@ -362,7 +393,7 @@ func isPropMethod(m *ast.FuncDecl, typeName string) bool {
 	// A3 修复：返回值可以是 Element 或 *T（链式）
 	retType := m.Type.Results.List[0].Type
 	isElementReturn := false
-	
+
 	// 检查是否返回 Element
 	if ident, ok := retType.(*ast.Ident); ok && ident.Name == "Element" {
 		isElementReturn = true

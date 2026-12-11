@@ -20,8 +20,9 @@ void activate_window_cgo(void *hwnd) {
 import "C"
 
 import (
-	"github.com/egoist/mygo"
 	"unsafe"
+
+	"github.com/egoist/mygo"
 )
 
 // activateWindow 激活窗口并提到前台。

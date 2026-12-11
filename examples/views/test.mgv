@@ -1,0 +1,6 @@
+<template name="test">
+  <column padding="20">
+    <text font-size="20" bold>测试渲染</text>
+    <text>如果你能看到这段文字，说明渲染正常工作</text>
+  </column>
+</template>
