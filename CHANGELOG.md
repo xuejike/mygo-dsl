@@ -4,6 +4,24 @@
 
 ## [未发布] - 2026-12-11
 
+### 新增功能
+
+- **validate 命令**: 新增 `validate` 子命令，提供详细的 DSL 验证和诊断信息
+  - 支持 `--json` 参数输出结构化 JSON 格式，方便 AI 工具解析
+  - 提供修复建议，帮助快速定位和解决问题
+  - 精确的位置信息（文件:行:列）
+  - 统计摘要（文件数、错误数、警告数）
+  - 支持 `--schema` 参数验证变量和动作引用
+  - 详见 [validate 使用指南](docs/validate-guide.md)
+
+- **ViewModel 描述文件**: 新增 DSL 与 ViewModel 交叉验证功能
+  - 支持 `--vm` 参数指定 ViewModel 描述文件（`.vm.json`）
+  - 验证 DSL 中引用的变量、动作、函数是否在 ViewModel 中声明
+  - 检查 v-model 字段类型匹配和只读约束
+  - 检测 ViewModel 中未使用的字段（警告）
+  - 新增 `generate-vm` 命令生成 ViewModel 描述文件模板
+  - 详见 [ViewModel 描述文件格式规范](docs/vm-descriptor-spec.md)
+
 ### 严重问题修复
 
 - **R1**: 动作协程添加 `recover`，避免宿主代码 panic 崩溃整个进程

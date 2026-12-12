@@ -113,10 +113,21 @@ go run ./cmd/mygo-dsl-preview ./ui --size 680x480
 
 ```bash
 go run ./cmd/mygo-dsl check ui/settings.mgv ui/panel.mgv   # 校验语法/组件/属性/资源
+go run ./cmd/mygo-dsl validate ui/settings.mgv             # 详细验证，带修复建议
+go run ./cmd/mygo-dsl validate --json ui/*.mgv             # JSON 格式输出，适合 AI 解析
+go run ./cmd/mygo-dsl validate --vm vm.json ui/settings.mgv  # 同时验证 DSL 和 ViewModel
+go run ./cmd/mygo-dsl generate-vm --output vm.json         # 生成 ViewModel 描述文件模板
 go run ./cmd/mygo-dsl components                            # 列出已注册组件及属性、事件
 ```
 
 `check` 以宽松模式加载（跳过 ViewModel 校验）。项目自定义组件需先在该项目内注册，故含自定义组件的模板应在项目测试中校验（参见 openDitto `ui_check_test.go`，它导入组件包后断言 `initUI` 无错误）。
+
+`validate` 提供更详细的诊断信息，包括：
+- **结构化输出**：支持 `--json` 参数输出 JSON 格式，方便 AI 工具解析
+- **修复建议**：根据错误类型提供针对性的修复建议
+- **位置信息**：精确到文件、行号、列号
+- **统计摘要**：提供文件数、错误数、警告数的统计信息
+- **ViewModel 验证**：支持 `--vm` 参数指定 ViewModel 描述文件，验证 DSL 和 VM 的一致性
 
 ## 线程约定
 
@@ -189,7 +200,7 @@ mygo-dsl/
 │   ├── strutil/          # 字符串处理工具（kebab-case 转换等）
 │   └── preview/          # 独立预览窗口与热重载
 ├── cmd/
-│   ├── mygo-dsl/         # check / components 命令
+│   ├── mygo-dsl/         # check / validate / components / inspect 命令
 │   └── mygo-dsl-preview/ # 预览器 CLI
 ├── docs/                 # VitePress 文档站源码
 ├── skills/mygo-dsl/      # Agent Skill

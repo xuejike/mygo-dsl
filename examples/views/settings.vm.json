@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "viewModels": {
+    "settings": {
+      "type": "SettingsVM",
+      "package": "main",
+      "fields": {
+        "appName": {
+          "type": "string",
+          "readonly": false,
+          "goType": "string"
+        },
+        "autoStart": {
+          "type": "boolean",
+          "readonly": false,
+          "goType": "bool"
+        },
+        "notifyEmail": {
+          "type": "boolean",
+          "readonly": false,
+          "goType": "bool"
+        },
+        "notifySMS": {
+          "type": "boolean",
+          "readonly": false,
+          "goType": "bool"
+        },
+        "notifyPush": {
+          "type": "boolean",
+          "readonly": false,
+          "goType": "bool"
+        },
+        "shareData": {
+          "type": "boolean",
+          "readonly": false,
+          "goType": "bool"
+        },
+        "analytics": {
+          "type": "boolean",
+          "readonly": false,
+          "goType": "bool"
+        },
+        "saved": {
+          "type": "boolean",
+          "readonly": true,
+          "goType": "bool"
+        }
+      },
+      "actions": {
+        "setThemeLight": {
+          "params": [],
+          "returns": ""
+        },
+        "setThemeDark": {
+          "params": [],
+          "returns": ""
+        },
+        "setThemeAuto": {
+          "params": [],
+          "returns": ""
+        },
+        "reset": {
+          "params": [],
+          "returns": ""
+        },
+        "cancel": {
+          "params": [],
+          "returns": ""
+        },
+        "save": {
+          "params": [],
+          "returns": ""
+        }
+      },
+      "functions": {
+        "isLight": {
+          "params": [],
+          "returns": "boolean"
+        },
+        "isDark": {
+          "params": [],
+          "returns": "boolean"
+        },
+        "isAuto": {
+          "params": [],
+          "returns": "boolean"
+        }
+      }
+    }
+  }
+}

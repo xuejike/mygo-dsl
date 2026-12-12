@@ -13,8 +13,49 @@ mygo-dsl 是面向 mygo 桌面 UI 框架的 Vue 风格声明式 DSL：`.mgv` 模
 
 1. **写模板**：新建/修改 `.mgv` 文件（语法见下）。
 2. **写 ViewModel**：Go 结构体指针，字段即状态、方法即动作/函数。
-3. **加载渲染**：`dsl.Load(fsys, files, dsl.WithViewModel(视图名, &VM{}))`，每帧 `doc.Render(c, 视图名)`。
-4. **验证**：`go build ./...` + `go test ./...`；模板校验用 `go run ./cmd/mygo-dsl check <file.mgv>`（宽松模式，自定义组件需在宿主项目内注册后校验）；纯模板调整可用 `go run ./cmd/mygo-dsl-preview <目录>` 预览（变量显示 `⟨name⟩` 占位）。
+3. **创建 ViewModel 描述文件**（可选但推荐）：创建 `.vm.json` 文件描述 ViewModel 结构，用于提前验证 DSL 和 VM 的一致性。
+4. **加载渲染**：`dsl.Load(fsys, files, dsl.WithViewModel(视图名, &VM{}))`，每帧 `doc.Render(c, 视图名)`。
+5. **验证**：
+   - 基础验证：`go build ./...` + `go test ./...`
+   - DSL 语法验证：`go run ./cmd/mygo-dsl validate <file.mgv>`
+   - DSL + ViewModel 验证：`go run ./cmd/mygo-dsl validate --vm <file.vm.json> <file.mgv>`（推荐）
+   - 预览：`go run ./cmd/mygo-dsl-preview <目录>`（变量显示 `⟨name⟩` 占位）
+
+### ViewModel 描述文件
+
+ViewModel 描述文件（`.vm.json`）用于描述 ViewModel 结构，使检测程序可以在不运行 Go 代码的情况下验证 DSL 和 VM 的一致性：
+
+```json
+{
+  "version": 1,
+  "viewModels": {
+    "settings": {
+      "type": "SettingsVM",
+      "fields": {
+        "autoStart": {"type": "boolean", "readonly": false},
+        "query": {"type": "string", "readonly": false}
+      },
+      "actions": {
+        "save": {},
+        "search": {}
+      },
+      "functions": {
+        "title": {"returns": "string"}
+      }
+    }
+  }
+}
+```
+
+使用 `--vm` 参数验证时，会检查：
+- DSL 中引用的变量/动作/函数是否在 ViewModel 中声明
+- v-model 字段类型是否与组件期望类型匹配
+- v-model 是否绑定到只读字段
+- ViewModel 中未使用的字段（警告）
+
+生成 VM 描述文件模板：`go run ./cmd/mygo-dsl generate-vm --output <file.vm.json> --view <viewName>`
+
+详细格式见 [docs/vm-descriptor-spec.md](docs/vm-descriptor-spec.md)。
 
 ## .mgv 硬性规则
 
@@ -133,12 +174,17 @@ dsl.TryRegister(&Badge{}, dsl.As("tag")) // 返回 error 版本
 | 未定义变量 "xxx"（渲染日志） | 字段未导出/命名不匹配/mgv tag 写错 |
 | 资源路径必须以 ./ 或 ../ 开头 | src 用相对路径 |
 | 预览窗口空白 | Render 用模板 name 而非文件名 |
+| 变量 "xxx" 不在 ViewModel 中 | 检查拼写或在 VM 描述文件中声明该字段 |
+| 动作 "xxx" 不在 ViewModel 中 | 检查拼写或在 VM 描述文件中声明该动作 |
+| v-model 字段 "xxx" 是只读的 | 移除 readonly 标记或使用其他可写字段 |
 
 ## 验证清单
 
 - [ ] `go build ./...` 通过
 - [ ] `go test ./...` 通过（涉及库代码改动时）
-- [ ] `go run ./cmd/mygo-dsl check <file.mgv>` 校验通过（含自定义组件时在宿主项目内校验）
+- [ ] `go run ./cmd/mygo-dsl validate <file.mgv>` 校验通过（含自定义组件时在宿主项目内校验）
+- [ ] `go run ./cmd/mygo-dsl validate --vm <file.vm.json> <file.mgv>` 校验通过（推荐：验证 DSL 和 ViewModel 一致性）
 - [ ] Load 无错误（错误带 文件:行:列，逐条修复）
 - [ ] 模板中每个变量/动作都能在 ViewModel 或 Host 中找到对应
 - [ ] v-model 字段类型与组件匹配，且非 readonly
+- [ ] ViewModel 描述文件（`.vm.json`）与 Go ViewModel 结构保持一致

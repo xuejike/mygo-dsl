@@ -251,6 +251,7 @@ SVG 图标。
 | `bare` | bool | 裸输入框（无边框/背景/内边距） |
 | `font-size` | float | 字号 |
 | `bind` | string | 绑定 ViewModel 中的 `ui.Handle` 字段（焦点控制） |
+| `password` | bool | 密码输入，内容以掩码显示 |
 
 事件：`@change`（内容变化）、`@submit`（回车提交）。
 
