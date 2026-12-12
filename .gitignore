@@ -1,20 +1,9 @@
-# Go
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-*.test
-*.out
-vendor/
+# 测试覆盖率输出
+coverage/
+coverage_*/
 
-# Node / VitePress
-node_modules/
-docs/.vitepress/cache/
-docs/.vitepress/dist/
-
-# 编辑器与系统
-.idea/
-.vscode/
-.DS_Store
-Thumbs.db
+# 临时实现/验证笔记（非正式文档）
+DOCUMENTATION_UPDATE_SUMMARY.md
+IMPLEMENTATION_COMPLETE.md
+VALIDATE_IMPLEMENTATION.md
+VM_VALIDATION_IMPLEMENTATION.md

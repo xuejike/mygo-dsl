@@ -17,6 +17,14 @@ type Expr interface {
 	String() string
 }
 
+// ConstExpr 标记纯常量表达式（可在编译期完全求值）。
+// P1-3 优化：编译期常量折叠后，DSL 层可将此类"动态"属性转为静态。
+type ConstExpr interface {
+	Expr
+	// ConstValue 返回预计算结果；仅当表达式为纯常量时有效。
+	ConstValue() any
+}
+
 // Context 提供表达式求值所需的外部值。
 type Context interface {
 	GetVar(name string) (any, bool)
@@ -46,6 +54,8 @@ func Compile(src string) (expr Expr, err error) {
 	if p.pos < len(p.tokens) && p.tokens[p.pos].kind != tokEOF {
 		return nil, fmt.Errorf("位置 %d: 多余的输入", p.tokens[p.pos].pos)
 	}
+	// P1-3 优化：常量折叠，将纯常量子表达式预求值为 literalExpr
+	expr = foldConstants(expr)
 	return expr, nil
 }
 
@@ -632,6 +642,7 @@ type literalExpr struct{ val any }
 
 func (e *literalExpr) Eval(ctx Context) (any, error) { return e.val, nil }
 func (e *literalExpr) String() string                { return fmt.Sprintf("%v", e.val) }
+func (e *literalExpr) ConstValue() any               { return e.val }
 
 type identExpr struct{ name string }
 
@@ -857,8 +868,11 @@ func ToBool(v any) bool {
 		// 使用反射检查零值
 		rv := reflect.ValueOf(v)
 		switch rv.Kind() {
-		case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func:
+		case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Chan, reflect.Func:
 			return !rv.IsNil()
+		case reflect.Slice:
+			// 空切片为 false，非空切片为 true
+			return rv.Len() > 0
 		case reflect.Struct:
 			return true // 非空结构体为 true
 		default:
@@ -1104,4 +1118,115 @@ func Refs(e Expr) (vars, funcs []string) {
 		walk(e)
 	}
 	return vars, funcs
+}
+
+// HasMemberAccess 判断表达式是否包含成员访问（如 a.b）。
+// P2-3 优化：用于决定是否启用依赖追踪（复杂表达式才值得追踪）。
+func HasMemberAccess(e Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch n := e.(type) {
+	case *memberExpr:
+		return true
+	case *binaryExpr:
+		return HasMemberAccess(n.left) || HasMemberAccess(n.right)
+	case *unaryExpr:
+		return HasMemberAccess(n.operand)
+	case *ternaryExpr:
+		return HasMemberAccess(n.cond) || HasMemberAccess(n.then) || HasMemberAccess(n.else_)
+	case *methodCallExpr:
+		return true // 方法调用也包含成员访问
+	case *callExpr:
+		for _, a := range n.args {
+			if HasMemberAccess(a) {
+				return true
+			}
+		}
+	case *arrayExpr:
+		for _, el := range n.elems {
+			if HasMemberAccess(el) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// P1-3 优化：常量折叠
+// foldConstants 递归折叠纯常量子表达式为 literalExpr。
+// 安全求值：只折叠不会 panic 且无副作用的表达式。
+func foldConstants(e Expr) Expr {
+	if e == nil {
+		return nil
+	}
+	switch n := e.(type) {
+	case *literalExpr:
+		return n
+	case *binaryExpr:
+		n.left = foldConstants(n.left)
+		n.right = foldConstants(n.right)
+		// 两边都是常量 → 折叠（排除除零等运行时错误）
+		if ll, ok := n.left.(*literalExpr); ok {
+			if rr, ok2 := n.right.(*literalExpr); ok2 {
+				if val, err := evalBinary(n.op, ll.val, rr.val); err == nil {
+					return &literalExpr{val: val}
+				}
+			}
+		}
+		// && 和 || 短路：左操作数为常量时可简化
+		if ll, ok := n.left.(*literalExpr); ok {
+			if n.op == "&&" && !ToBool(ll.val) {
+				return ll // 短路返回左操作数
+			}
+			if n.op == "||" && ToBool(ll.val) {
+				return ll // 短路返回左操作数
+			}
+		}
+		return n
+	case *unaryExpr:
+		n.operand = foldConstants(n.operand)
+		if ll, ok := n.operand.(*literalExpr); ok {
+			switch n.op {
+			case "!":
+				return &literalExpr{val: !ToBool(ll.val)}
+			case "-":
+				if f, ok := ToFloat(ll.val); ok {
+					return &literalExpr{val: -f}
+				}
+			}
+		}
+		return n
+	case *ternaryExpr:
+		n.cond = foldConstants(n.cond)
+		n.then = foldConstants(n.then)
+		n.else_ = foldConstants(n.else_)
+		if ll, ok := n.cond.(*literalExpr); ok {
+			if ToBool(ll.val) {
+				return n.then
+			}
+			return n.else_
+		}
+		return n
+	case *arrayExpr:
+		allConst := true
+		for i, el := range n.elems {
+			n.elems[i] = foldConstants(el)
+			if _, ok := n.elems[i].(*literalExpr); !ok {
+				allConst = false
+			}
+		}
+		if allConst {
+			// 整个数组是常量 → 预计算
+			vals := make([]any, len(n.elems))
+			for i, el := range n.elems {
+				vals[i] = el.(*literalExpr).val
+			}
+			return &literalExpr{val: vals}
+		}
+		return n
+	default:
+		// identExpr, memberExpr, callExpr, methodCallExpr 等含变量引用，不折叠
+		return n
+	}
 }

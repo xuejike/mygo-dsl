@@ -343,7 +343,98 @@ func compileNodeWithDepth(n *parser.Node, reg *schema.Registry, am *assets.Manag
 		}
 	}
 
+	// P0-2 增量渲染优化：编译期分拣静态/动态属性
+	// 静态属性在加载期预求值，跨帧复用；动态属性每帧求值
+	rn.StaticProps = make(map[string]any, len(rn.Attrs))
+	for name, a := range rn.Attrs {
+		if a.IsEvent || strings.HasPrefix(name, "v-") {
+			continue
+		}
+		if a.IsDynamic {
+			// 动态属性：加入 DynamicAttrs 列表，每帧求值
+			rn.DynamicAttrs = append(rn.DynamicAttrs, a)
+		} else {
+			// 静态属性：编译期预求值，存入 StaticProps
+			if a.ResolvedSrc != "" {
+				rn.StaticProps[name] = a.ResolvedSrc
+			} else if comp != nil && isColorProp(comp, name) {
+				// 静态颜色：编译期预解析
+				rn.StaticProps[name] = parseStaticColor(a.Value)
+			} else if a.Converted != nil {
+				// 类型转换后的值（int/float/bool 等）
+				rn.StaticProps[name] = a.Converted
+			} else {
+				rn.StaticProps[name] = a.Value
+			}
+		}
+	}
+
+	// P1-1 静态子树标记：编译期计算节点和子树的静态性
+	// IsStatic：节点本身无动态内容（无表达式/指令/事件/动态ID/插值）
+	rn.IsStatic = len(rn.DynamicAttrs) == 0 &&
+		rn.VIf == nil && rn.VElseIf == nil && !rn.IsElse &&
+		rn.VFor == nil && rn.IDExpr == nil &&
+		len(rn.Interpolations) == 0 &&
+		!rn.IsSlot && !rn.IsTemplateComp
+
+	// 检查是否有事件属性
+	if rn.IsStatic {
+		for _, a := range rn.Attrs {
+			if a.IsEvent {
+				rn.IsStatic = false
+				break
+			}
+		}
+	}
+
+	// IsSubtreeStatic：整棵子树都是静态的
+	rn.IsSubtreeStatic = rn.IsStatic
+	if rn.IsSubtreeStatic {
+		for _, child := range rn.Children {
+			if !child.IsSubtreeStatic {
+				rn.IsSubtreeStatic = false
+				break
+			}
+		}
+	}
+
 	return rn, errs
+}
+
+// isColorProp 判断组件的指定属性是否为颜色类型。
+func isColorProp(comp *schema.Component, name string) bool {
+	if comp == nil || comp.Props == nil {
+		return false
+	}
+	if p, ok := comp.Props[name]; ok {
+		return p.Type == schema.TypeColor
+	}
+	return false
+}
+
+// parseStaticColor 解析静态颜色字符串："#rrggbb"/"#rgb"、"transparent"。
+// 主题色名依赖运行期主题，此处返回零值，由渲染期处理。
+func parseStaticColor(s string) any {
+	if s == "transparent" {
+		return ui.Transparent
+	}
+	if strings.HasPrefix(s, "#") {
+		hex := s[1:]
+		switch len(hex) {
+		case 3:
+			v, err := strconv.ParseUint(hex, 16, 16)
+			if err == nil {
+				return ui.RGB(uint8(v>>8)*17, uint8(v>>4&0xf)*17, uint8(v&0xf)*17)
+			}
+		case 6:
+			v, err := strconv.ParseUint(hex, 16, 32)
+			if err == nil {
+				return ui.RGB(uint8(v>>16), uint8(v>>8), uint8(v))
+			}
+		}
+	}
+	// 主题色名或无效值：返回字符串，由渲染期处理
+	return s
 }
 
 func compileAttr(a *parser.Attr, comp *schema.Component, am *assets.Manager, pos parser.Pos) (*render.Attr, []error) {
@@ -355,12 +446,27 @@ func compileAttr(a *parser.Attr, comp *schema.Component, am *assets.Manager, pos
 
 	switch {
 	case a.IsDynamic:
-		ra.IsDynamic = true
 		e, err := expr.Compile(a.Value)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: 属性 %s 表达式: %w", pos, a.Name, err))
 		} else {
-			ra.Expr = e
+			// P1-3 优化：常量折叠后，"动态"属性可能变为纯常量
+			if ce, ok := e.(expr.ConstExpr); ok {
+				// 表达式已折叠为纯常量，当作静态属性处理
+				ra.Value = fmt.Sprintf("%v", ce.ConstValue())
+				ra.Expr = nil
+				if comp != nil {
+					if prop, ok := comp.Props[a.Name]; ok {
+						converted, cerr := schema.ConvertStaticValue(ra.Value, prop.Type)
+						if cerr == nil {
+							ra.Converted = converted
+						}
+					}
+				}
+			} else {
+				ra.IsDynamic = true
+				ra.Expr = e
+			}
 		}
 	case a.IsEvent:
 		ra.IsEvent = true

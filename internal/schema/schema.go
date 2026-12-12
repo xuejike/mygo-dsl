@@ -186,6 +186,20 @@ func FromSpec(s *ext.Spec) *Component {
 			Default:  p.Default,
 		}
 	}
+	// P2-2 优化：确保 SlotSet 已设置
+	if len(s.Slots) > 0 && s.SlotSet == nil {
+		s.SlotSet = make(map[string]bool, len(s.Slots))
+		for _, slot := range s.Slots {
+			s.SlotSet[slot] = true
+		}
+	}
+	// P2-4 优化：确保 PropTypes 已设置
+	if len(s.Props) > 0 && s.PropTypes == nil {
+		s.PropTypes = make(map[string]ext.PropType, len(s.Props))
+		for _, p := range s.Props {
+			s.PropTypes[p.Name] = p.Type
+		}
+	}
 	return c
 }
 

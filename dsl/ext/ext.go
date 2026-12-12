@@ -121,6 +121,11 @@ type Spec struct {
 	Inspect   func(n *Node) map[string]any // 可选：暴露内部状态给 Handle.Prop
 	// Constructor 记录对应的上游构造函数名（用于清单对账），可选。
 	Constructor string
+
+	// P2-2 优化：预计算的 slot 集合，避免每次 renderSpec 都创建新 map
+	SlotSet map[string]bool
+	// P2-4 优化：预计算的属性类型映射，避免每次 specPropType 都线性扫描
+	PropTypes map[string]PropType
 }
 
 // nsRe 校验命名空间名字。
@@ -222,6 +227,20 @@ func Define(ns string, s Spec) error {
 		return fmt.Errorf("ext: 组件 %q 在命名空间 %q 下重复注册", s.Tag, nsName(ns))
 	}
 	cp := s
+	// P2-2 优化：预计算 slot 集合
+	if len(cp.Slots) > 0 {
+		cp.SlotSet = make(map[string]bool, len(cp.Slots))
+		for _, slot := range cp.Slots {
+			cp.SlotSet[slot] = true
+		}
+	}
+	// P2-4 优化：预计算属性类型映射
+	if len(cp.Props) > 0 {
+		cp.PropTypes = make(map[string]PropType, len(cp.Props))
+		for _, prop := range cp.Props {
+			cp.PropTypes[prop.Name] = prop.Type
+		}
+	}
 	specs[ns][s.Tag] = &cp
 	return nil
 }
@@ -241,6 +260,20 @@ func Override(ns, tag string, s Spec) error {
 		overrides[ns] = map[string]*Spec{}
 	}
 	cp := s
+	// P2-2 优化：预计算 slot 集合
+	if len(cp.Slots) > 0 {
+		cp.SlotSet = make(map[string]bool, len(cp.Slots))
+		for _, slot := range cp.Slots {
+			cp.SlotSet[slot] = true
+		}
+	}
+	// P2-4 优化：预计算属性类型映射
+	if len(cp.Props) > 0 {
+		cp.PropTypes = make(map[string]PropType, len(cp.Props))
+		for _, prop := range cp.Props {
+			cp.PropTypes[prop.Name] = prop.Type
+		}
+	}
 	overrides[ns][tag] = &cp
 	return nil
 }

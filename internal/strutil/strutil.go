@@ -23,6 +23,9 @@ func ToKebabCase(s string) string {
 				if unicode.IsLower(prev) {
 					// 小写→大写：插入分隔符（如 fontSize → font-size）
 					needSep = true
+				} else if unicode.IsDigit(prev) {
+					// 数字→大写：插入分隔符（如 Item2Value → item2-value）
+					needSep = true
 				} else if unicode.IsUpper(prev) && i+1 < len(runes) && unicode.IsLower(runes[i+1]) {
 					// 大写→大写→小写：在第二个大写前插入分隔符（如 URLParser → url-parser）
 					needSep = true

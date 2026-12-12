@@ -61,6 +61,22 @@ type Node struct {
 	// 组件 id
 	ID     string    // 静态 id
 	IDExpr expr.Expr // 动态 id 表达式
+
+	// P0-2 增量渲染优化：静态属性缓存
+	// StaticProps 是编译期预计算的静态属性（含颜色预解析），跨帧复用
+	StaticProps map[string]any
+	// DynamicAttrs 是仅包含动态属性的列表（含 :绑定、表达式），编译期分拣
+	DynamicAttrs []*Attr
+	// propsCache 是帧间复用的 props map，惰性创建
+	propsCache map[string]any
+	// hasOverride 标记节点是否有覆盖层（Handle.SetProp），有则走慢路径
+	hasOverride bool
+
+	// P1-1 静态子树标记
+	// IsStatic 标记节点本身无动态内容（无表达式/指令/事件/动态ID）
+	IsStatic bool
+	// IsSubtreeStatic 标记整棵子树都是静态的（可走快速渲染路径）
+	IsSubtreeStatic bool
 }
 
 // Pos 是源文件位置的别名（保持内部引用简洁）。

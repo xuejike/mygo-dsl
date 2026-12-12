@@ -26,6 +26,15 @@ type checkConfig struct {
 	strictProps bool
 	locales     string
 	source      string
+	namespace   string
+}
+
+// WithCheckNamespace 以指定命名空间加载模板（与运行时 WithNamespace 一致），
+// 用于校验带 <ns:组件> 的插件模板。
+func WithCheckNamespace(ns string) CheckOption {
+	return func(c *checkConfig) {
+		c.namespace = ns
+	}
 }
 
 // WithSchema 设置校验用的 Schema。
@@ -94,6 +103,9 @@ func Check(fsys fs.FS, files []string, opts ...CheckOption) *CheckResult {
 	}
 	if cfg.locales != "" {
 		loadOpts = append(loadOpts, WithLocales(cfg.locales, cfg.source))
+	}
+	if cfg.namespace != "" {
+		loadOpts = append(loadOpts, WithNamespace(cfg.namespace))
 	}
 
 	// 尝试加载

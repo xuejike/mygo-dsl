@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,30 +56,63 @@ type Renderer struct {
 	scoped            scopedState            // logic 组件实例的生命周期状态
 	forPath           []int                  // 当前 v-for 下标路径（生成 logic 组件实例 id）
 	builtinFuncs      map[string]builtinFunc // 内置函数表（P0-4 修复）
+
+	// P0-1/P0-3 优化：预计算的服务闭包和 spec 元数据缓存
+	svcWithScope    func(map[string]any, func())        // 作用域管理服务（预建闭包，跨节点复用）
+	svcSVG          func(string, string) *ui.SVG        // SVG 加载服务（预建闭包，跨节点复用）
+	specPropSetCache map[*ext.Spec]map[string]bool      // spec -> 已声明属性名集合（注册期构建）
 }
 
 // New 创建渲染器。
 // resolvers 是按视图名索引的 resolver 表（P0-2 修复）；
 // defaultResolver 是回退 resolver（用于无视图匹配时，如 logic 组件检查）。
 func New(views map[string]*View, shortcuts []*Shortcut, reg *schema.Registry, defaultResolver Resolver, host HostAccess, customComps map[string]any) *Renderer {
-	return &Renderer{
-		views:          views,
-		shortcuts:      shortcuts,
-		registry:       reg,
-		resolver:       defaultResolver,
-		resolvers:      make(map[string]Resolver),
-		errSeen:        make(map[string]bool),
-		svgCache:       make(map[string]*ui.SVG),
-		host:           host,
-		customComps:    customComps,
-		idRegistry:     make(map[string]*Handle),
-		idByView:       make(map[string]map[string]bool),
-		idDuplicates:   make(map[string]bool),
-		overrides:      make(map[string]map[string]any),
-		prevFrameIDs:   make(map[string]bool),
-		translateCache: make(map[string]string),
-		builtinFuncs:   make(map[string]builtinFunc),
+	r := &Renderer{
+		views:            views,
+		shortcuts:        shortcuts,
+		registry:         reg,
+		resolver:         defaultResolver,
+		resolvers:        make(map[string]Resolver),
+		errSeen:          make(map[string]bool),
+		svgCache:         make(map[string]*ui.SVG),
+		host:             host,
+		customComps:      customComps,
+		idRegistry:       make(map[string]*Handle),
+		idByView:         make(map[string]map[string]bool),
+		idDuplicates:     make(map[string]bool),
+		overrides:        make(map[string]map[string]any),
+		prevFrameIDs:     make(map[string]bool),
+		translateCache:   make(map[string]string),
+		builtinFuncs:     make(map[string]builtinFunc),
+		specPropSetCache: make(map[*ext.Spec]map[string]bool),
 	}
+
+	// P0-3 优化：预建服务闭包（跨节点复用，避免每节点分配）
+	r.svcWithScope = func(vars map[string]any, fn func()) {
+		r.scope.push()
+		for k, v := range vars {
+			r.scope.set(k, v)
+		}
+		fn()
+		r.scope.pop()
+	}
+	r.svcSVG = func(src, name string) *ui.SVG {
+		if src != "" {
+			return r.loadSVG(src)
+		}
+		if name != "" {
+			if svg := r.loadNamedIcon(name); svg != nil {
+				return svg
+			}
+			// 找不到图标时返回默认的 puzzle 图标，避免 nil 导致绘制崩溃
+			if svg := r.loadNamedIcon("puzzle"); svg != nil {
+				return svg
+			}
+		}
+		return nil
+	}
+
+	return r
 }
 
 // SetResolvers 设置按视图名索引的 resolver 表（P0-2 修复）。
@@ -261,6 +295,17 @@ func (r *Renderer) renderNode(c *ui.Context, n *Node) {
 		return
 	}
 
+	// P1-1 静态子树快速路径：跳过所有动态检查
+	if n.IsSubtreeStatic {
+		// 静态 ID 注册（如果有）
+		if n.ID != "" {
+			r.RegisterID(n.ID, n, "", false, nil)
+		}
+		// 直接渲染，跳过 v-if/v-else-if/v-for/动态ID/指纹检查
+		r.renderByTag(c, n)
+		return
+	}
+
 	// v-if 条件渲染
 	if n.VIf != nil {
 		val, err := r.evalExpr(n.VIf)
@@ -440,22 +485,26 @@ func (r *Renderer) renderTemplateComponent(c *ui.Context, n *Node) {
 // renderSpec 按 Spec 渲染组件：求值属性、准备 v-model 与子槽、
 // 调用 Render，最后把 Resolver 模式的帧内临时值回写。
 func (r *Renderer) renderSpec(c *ui.Context, n *Node, spec *ext.Spec) {
-	// 构建 Spec 已声明的属性名集合，供 ApplyFallback 排除
-	specPropSet := make(map[string]bool, len(spec.Props))
-	for _, p := range spec.Props {
-		specPropSet[p.Name] = true
-	}
+	// P0-1 优化：Spec 元数据预计算（注册期构建，跨帧复用）
+	// 使用 spec 的 propTypes map（如果存在），否则回退到线性扫描
+	specPropSet := r.getSpecPropSet(spec)
 
+	// P0-3 优化：惰性分配 Models/Events（无 v-model/无事件时不分配）
 	en := &ext.Node{
-		Tag:    n.Tag,
-		Props:  r.evalProps(n, spec),
-		Models: make(map[string]*ext.ModelBinding, len(spec.Models)),
-		Events: make(map[string]bool),
+		Tag:   n.Tag,
+		Props: r.evalProps(n, spec),
 	}
 	en.SetSpecProps(specPropSet)
+
+	// 惰性分配 Events：仅当节点有事件属性时
+	hasEvents := false
 	for name, a := range n.Attrs {
 		if a.IsEvent {
+			if en.Events == nil {
+				en.Events = make(map[string]bool)
+			}
 			en.Events[name] = true
+			hasEvents = true
 		}
 	}
 
@@ -476,8 +525,12 @@ func (r *Renderer) renderSpec(c *ui.Context, n *Node, spec *ext.Spec) {
 		}
 	}
 
-	// v-model：ViewModel 模式直接传字段指针；Resolver 模式用帧内临时变量
+	// P0-3 优化：惰性分配 Models（无 v-model 时不分配）
+	hasModels := len(spec.Models) > 0 && len(n.VModels) > 0
 	var writebacks []modelWriteback
+	if hasModels {
+		en.Models = make(map[string]*ext.ModelBinding, len(spec.Models))
+	}
 	for _, m := range spec.Models {
 		vb := findVModel(n.VModels, m.Name)
 		if vb == nil {
@@ -488,11 +541,17 @@ func (r *Renderer) renderSpec(c *ui.Context, n *Node, spec *ext.Spec) {
 				r.logError(vb.Pos, fmt.Errorf("v-model 字段 %q 类型与组件 %q 要求不符（期望 %s）", vb.Field, n.Tag, m.Type))
 				continue
 			}
+			if en.Models == nil {
+				en.Models = make(map[string]*ext.ModelBinding, len(spec.Models))
+			}
 			en.Models[m.Name] = &ext.ModelBinding{Type: m.Type, Ptr: ptr}
 			continue
 		}
 		val := r.resolverModelValue(vb, m.Type)
 		ptr := newModelPtr(m.Type, val)
+		if en.Models == nil {
+			en.Models = make(map[string]*ext.ModelBinding, len(spec.Models))
+		}
 		en.Models[m.Name] = &ext.ModelBinding{Type: m.Type, Ptr: ptr}
 		writebacks = append(writebacks, modelWriteback{
 			pos: vb.Pos, field: vb.Field, typ: m.Type, ptr: ptr, initial: modelDeref(ptr),
@@ -502,10 +561,8 @@ func (r *Renderer) renderSpec(c *ui.Context, n *Node, spec *ext.Spec) {
 	// 具名子槽与普通子节点
 	if len(spec.Slots) > 0 {
 		en.Slots = make(map[string][]*ext.Child, len(spec.Slots))
-		slotSet := make(map[string]bool, len(spec.Slots))
-		for _, s := range spec.Slots {
-			slotSet[s] = true
-		}
+		// P2-2 优化：使用 Spec 预计算的 slotSet
+		slotSet := spec.SlotSet
 		for _, child := range n.Children {
 			if child == nil || !slotSet[child.Tag] {
 				continue
@@ -534,37 +591,25 @@ func (r *Renderer) renderSpec(c *ui.Context, n *Node, spec *ext.Spec) {
 
 	en.Text = r.collectText(n)
 
-	// 事件分发：捕获当前作用域（v-for 变量），在主线程中求值参数，然后在协程中执行动作
-	captured := r.captureScope()
-	en.Emit = func(event string, args ...any) {
-		a, ok := n.Attrs[event]
-		if !ok || !a.IsEvent {
-			return
+	// P0-3 优化：惰性分配 Emit（无事件时不创建闭包）
+	if hasEvents {
+		// 事件分发：捕获当前作用域（v-for 变量），在主线程中求值参数，然后在协程中执行动作
+		captured := r.captureScope()
+		en.Emit = func(event string, args ...any) {
+			a, ok := n.Attrs[event]
+			if !ok || !a.IsEvent {
+				return
+			}
+			// 在主线程中恢复作用域并求值参数，然后分发到协程执行
+			r.withScope(captured, func() {
+				r.callActionWithArgs(a, args)
+			})
 		}
-		// 在主线程中恢复作用域并求值参数，然后分发到协程执行
-		r.withScope(captured, func() {
-			r.callActionWithArgs(a, args)
-		})
 	}
 
-	// 渲染器服务
-	en.WithScope = func(vars map[string]any, fn func()) {
-		r.scope.push()
-		for k, v := range vars {
-			r.scope.set(k, v)
-		}
-		fn()
-		r.scope.pop()
-	}
-	en.SVG = func(src, name string) *ui.SVG {
-		if src != "" {
-			return r.loadSVG(src)
-		}
-		if name != "" {
-			return r.loadNamedIcon(name)
-		}
-		return nil
-	}
+	// P0-3 优化：服务闭包提升（使用 Renderer 预建的闭包，避免每节点分配）
+	en.WithScope = r.svcWithScope
+	en.SVG = r.svcSVG
 	en.Bitmap = r.host.Bitmap
 	en.Handle = r.handlePtr
 	en.ListState = r.listStatePtr
@@ -613,42 +658,79 @@ func (r *Renderer) renderSpec(c *ui.Context, n *Node, spec *ext.Spec) {
 // evalProps 求值节点属性：事件与指令跳过，资源路径用解析结果，
 // 颜色属性统一转为 ui.Color，其余静态转换 / 动态求值。
 func (r *Renderer) evalProps(n *Node, spec *ext.Spec) map[string]any {
-	props := make(map[string]any, len(n.Attrs))
-	for name, a := range n.Attrs {
-		if a.IsEvent || strings.HasPrefix(name, "v-") {
-			continue
-		}
-		if a.ResolvedSrc != "" {
-			props[name] = a.ResolvedSrc
-			continue
-		}
-		if specPropType(spec, name) == ext.Color {
-			props[name] = r.colorAttr(a)
-			continue
-		}
-		props[name] = r.resolveAttrValue(a)
+	// P0-2 增量渲染优化：静态属性缓存
+	// 纯静态节点（无动态属性、无覆盖层）：直接返回缓存 map，零分配
+	if len(n.DynamicAttrs) == 0 && !n.hasOverride {
+		return n.StaticProps
 	}
+
+	// 含动态属性或覆盖层：复用 propsCache，只覆盖动态键
+	if n.propsCache == nil {
+		// 首次调用：初始化缓存 map，复制静态属性
+		n.propsCache = make(map[string]any, len(n.StaticProps)+len(n.DynamicAttrs))
+		for k, v := range n.StaticProps {
+			n.propsCache[k] = v
+		}
+	} else {
+		// 后续调用：重置为静态值（清除上帧的动态值）
+		for k, v := range n.StaticProps {
+			n.propsCache[k] = v
+		}
+	}
+
+	// 求值动态属性
+	for _, a := range n.DynamicAttrs {
+		if a.ResolvedSrc != "" {
+			n.propsCache[a.Name] = a.ResolvedSrc
+			continue
+		}
+		if specPropType(spec, a.Name) == ext.Color {
+			n.propsCache[a.Name] = r.colorAttr(a)
+			continue
+		}
+		n.propsCache[a.Name] = r.resolveAttrValue(a)
+	}
+
 	// 应用覆盖层（在属性求值之后）
-	if n.ID != "" {
+	if n.hasOverride && n.ID != "" {
 		if overrides, ok := r.overrides[n.ID]; ok {
 			for name, value := range overrides {
-				props[name] = value
+				n.propsCache[name] = value
 			}
 		}
 	}
-	return props
+
+	return n.propsCache
 }
 
 // specPropType 查 Spec 声明的属性类型；未声明返回 ext.Any。
+// P2-4 优化：使用预计算的 PropTypes 映射，O(1) 查找代替线性扫描。
 func specPropType(spec *ext.Spec, name string) ext.PropType {
-	if spec != nil {
-		for _, p := range spec.Props {
-			if p.Name == name {
-				return p.Type
-			}
+	if spec != nil && spec.PropTypes != nil {
+		if t, ok := spec.PropTypes[name]; ok {
+			return t
 		}
 	}
 	return ext.Any
+}
+
+// P0-1 优化：getSpecPropSet 获取或构建 spec 的已声明属性名集合。
+// 使用缓存避免每节点重复构建 map。
+func (r *Renderer) getSpecPropSet(spec *ext.Spec) map[string]bool {
+	if spec == nil {
+		return nil
+	}
+	// 查缓存
+	if cached, ok := r.specPropSetCache[spec]; ok {
+		return cached
+	}
+	// 构建并缓存
+	propSet := make(map[string]bool, len(spec.Props))
+	for _, p := range spec.Props {
+		propSet[p.Name] = true
+	}
+	r.specPropSetCache[spec] = propSet
+	return propSet
 }
 
 // renderChildren 渲染子节点列表，处理 v-if/v-else-if/v-else 条件链。
@@ -912,40 +994,80 @@ func (r *Renderer) renderVFor(c *ui.Context, n *Node) {
 		return
 	}
 
-	// 遍历集合
-	items := toSlice(val)
-	// 指纹：累加迭代次数（列表长度变化 → 渲染树变化）
-	r.fingerprintAdd(uint64(len(items)))
-	for i, item := range items {
-		r.scope.push()
-		r.forPath = append(r.forPath, i)
-		if n.VFor.Var != "" {
-			r.scope.set(n.VFor.Var, item)
+	// P1-2 优化：类型化迭代，避免 toSlice 的中间切片分配
+	switch items := val.(type) {
+	case interface{ MockItems() []any }:
+		// 预览用 mock 值：按配置展开为若干行
+		mockItems := items.MockItems()
+		r.fingerprintAdd(uint64(len(mockItems)))
+		for i, item := range mockItems {
+			r.renderVForItem(c, n, item, i)
 		}
-		if n.VFor.Item != "" {
-			r.scope.set(n.VFor.Item, item)
+	case []any:
+		r.fingerprintAdd(uint64(len(items)))
+		for i, item := range items {
+			r.renderVForItem(c, n, item, i)
 		}
-		if n.VFor.Index != "" {
-			r.scope.set(n.VFor.Index, i)
+	case []string:
+		r.fingerprintAdd(uint64(len(items)))
+		for i, item := range items {
+			r.renderVForItem(c, n, item, i)
 		}
-		// R2 修复：v-for 节点也需要注册 ID（带索引消歧）
-		if n.ID != "" {
-			// 静态 ID：追加索引后缀
-			r.RegisterID(fmt.Sprintf("%s[%d]", n.ID, i), n, "", false, nil)
-		} else if n.IDExpr != nil {
-			// 动态 ID：求值后注册
-			val, err := r.evalExpr(n.IDExpr)
-			if err == nil {
-				if id, ok := val.(string); ok && id != "" {
-					r.RegisterID(fmt.Sprintf("%s[%d]", id, i), n, "", true, nil)
-				}
+	case []int:
+		r.fingerprintAdd(uint64(len(items)))
+		for i, item := range items {
+			r.renderVForItem(c, n, item, i)
+		}
+	case []float64:
+		r.fingerprintAdd(uint64(len(items)))
+		for i, item := range items {
+			r.renderVForItem(c, n, item, i)
+		}
+	case []bool:
+		r.fingerprintAdd(uint64(len(items)))
+		for i, item := range items {
+			r.renderVForItem(c, n, item, i)
+		}
+	default:
+		// 回退到反射路径（处理命名切片类型等）
+		fallbackItems := toSlice(val)
+		r.fingerprintAdd(uint64(len(fallbackItems)))
+		for i, item := range fallbackItems {
+			r.renderVForItem(c, n, item, i)
+		}
+	}
+}
+
+// renderVForItem 渲染 v-for 的单个迭代项。
+func (r *Renderer) renderVForItem(c *ui.Context, n *Node, item any, i int) {
+	r.scope.push()
+	r.forPath = append(r.forPath, i)
+	if n.VFor.Var != "" {
+		r.scope.set(n.VFor.Var, item)
+	}
+	if n.VFor.Item != "" {
+		r.scope.set(n.VFor.Item, item)
+	}
+	if n.VFor.Index != "" {
+		r.scope.set(n.VFor.Index, i)
+	}
+	// R2 修复：v-for 节点也需要注册 ID（带索引消歧）
+	if n.ID != "" {
+		// P2-1 优化：用字符串拼接代替 fmt.Sprintf，减少分配
+		r.RegisterID(n.ID+"["+strconv.Itoa(i)+"]", n, "", false, nil)
+	} else if n.IDExpr != nil {
+		// 动态 ID：求值后注册
+		val, err := r.evalExpr(n.IDExpr)
+		if err == nil {
+			if id, ok := val.(string); ok && id != "" {
+				r.RegisterID(id+"["+strconv.Itoa(i)+"]", n, "", true, nil)
 			}
 		}
-		// 直接按标签渲染，避免再次触发 v-for
-		r.renderByTag(c, n)
-		r.forPath = r.forPath[:len(r.forPath)-1]
-		r.scope.pop()
 	}
+	// 直接按标签渲染，避免再次触发 v-for
+	r.renderByTag(c, n)
+	r.forPath = r.forPath[:len(r.forPath)-1]
+	r.scope.pop()
 }
 
 // capturedScope 事件闭包捕获的渲染上下文：作用域变量（v-for / props）与当前 resolver
@@ -1048,6 +1170,7 @@ func (r *Renderer) loadSVG(path string) *ui.SVG {
 
 // loadNamedIcon 从宿主注册的命名图标中查找。
 // P1-8 修复：优先使用 IconLookup 实时查找，回退到 Icons 快照。
+// 找不到时返回 nil，由调用方处理（避免崩溃）。
 func (r *Renderer) loadNamedIcon(name string) *ui.SVG {
 	if r.host.IconLookup != nil {
 		if svg := r.host.IconLookup(name); svg != nil {
@@ -1058,6 +1181,7 @@ func (r *Renderer) loadNamedIcon(name string) *ui.SVG {
 	if svg, ok := r.host.Icons[name]; ok {
 		return svg
 	}
+	// 找不到时返回 nil，调用方需要检查
 	return nil
 }
 

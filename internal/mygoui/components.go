@@ -2110,6 +2110,7 @@ func textInputSpec() ext.Spec {
 			ext.Prop{Name: "placeholder", Type: ext.String},
 			ext.Prop{Name: "label", Type: ext.String},
 			ext.Prop{Name: "auto-focus", Type: ext.Bool},
+			ext.Prop{Name: "password", Type: ext.Bool},
 		),
 		Models: []ext.Model{{Type: ext.ModelString}},
 		Events: []string{"change", "submit"},
@@ -2139,6 +2140,10 @@ func textInputSpec() ext.Spec {
 			}
 			if n.Has("label") {
 				el.Label(n.Str("label"))
+			}
+			// password：密码输入，内容以掩码显示（mygo ui 的 Password）
+			if n.Bool("password") {
+				el.Password()
 			}
 			// bind 属性：从 resolver 获取 ui.Handle
 			if n.Has("bind") && n.Handle != nil {

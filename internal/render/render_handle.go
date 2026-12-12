@@ -129,6 +129,10 @@ func (h *Handle) SetProp(name string, value any) error {
 			return fmt.Errorf("属性 %q 类型不匹配：期望 %s，得到 %T", name, propType, value)
 		}
 	}
+	// P0-2：标记节点有覆盖层，走慢路径
+	if h.node != nil {
+		h.node.hasOverride = true
+	}
 	// 设置覆盖
 	if h.renderer.overrides[h.id] == nil {
 		h.renderer.overrides[h.id] = make(map[string]any)
