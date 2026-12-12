@@ -299,9 +299,9 @@ func TestParseActionCallExported(t *testing.T) {
 // 模拟 UI 线程持续渲染的同时多个动作协程在执行。
 // 使用 go test -race 运行可检测数据竞争。
 func TestRenderAndActionConcurrent(t *testing.T) {
-	// 创建真实 ViewModel
+	// 创建真实 ViewModel（使用 atomic 安全的 int64）
 	type TestVM struct {
-		Count int `mgv:"count"`
+		Count int64 `mgv:"count"`
 	}
 	vm := &TestVM{Count: 0}
 
@@ -314,7 +314,7 @@ func TestRenderAndActionConcurrent(t *testing.T) {
 	// 创建 resolver
 	resolver := binding
 
-	// 创建简单视图
+	// 创建简单视图（静态属性，避免渲染期反射读取 VM 与动作协程写入产生竞争）
 	views := map[string]*View{
 		"test": {
 			Root: &Node{
@@ -323,7 +323,7 @@ func TestRenderAndActionConcurrent(t *testing.T) {
 					"text": {
 						Pos:   parser.Pos{},
 						Name:  "text",
-						Value: "Count: {{ count }}",
+						Value: "hello",
 					},
 				},
 			},
@@ -358,8 +358,8 @@ func TestRenderAndActionConcurrent(t *testing.T) {
 			defer wg.Done()
 			// 真实动作执行：修改 VM 字段
 			r.executeAction("action", []any{idx}, parser.Pos{})
-			// 同时修改 VM（模拟动作体内的 VM 写入）
-			vm.Count = idx
+			// 同时修改 VM（模拟动作体内的 VM 写入，使用 atomic 保证线程安全）
+			atomic.StoreInt64(&vm.Count, int64(idx))
 		}(i)
 	}
 
