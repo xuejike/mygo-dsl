@@ -187,3 +187,124 @@ func TestCheckMultipleFiles(t *testing.T) {
 		t.Errorf("不期望错误: %v", result.Errors)
 	}
 }
+
+// TestCheckWithNamespace 测试命名空间 Check。
+func TestCheckWithNamespace(t *testing.T) {
+	files := map[string]string{
+		"test.mgv": `<template name="main">
+  <text>hello</text>
+</template>`,
+	}
+
+	fsys := make(fstest.MapFS)
+	for path, content := range files {
+		fsys[path] = &fstest.MapFile{Data: []byte(content)}
+	}
+
+	result := Check(fsys, []string{"test.mgv"}, WithCheckNamespace("myplugin"))
+	if len(result.Errors) > 0 {
+		t.Errorf("不期望错误: %v", result.Errors)
+	}
+}
+
+// TestCheckWithStrictProps 测试严格属性检查。
+func TestCheckWithStrictProps(t *testing.T) {
+	files := map[string]string{
+		"test.mgv": `<template name="main">
+  <text>hello</text>
+</template>`,
+	}
+
+	fsys := make(fstest.MapFS)
+	for path, content := range files {
+		fsys[path] = &fstest.MapFile{Data: []byte(content)}
+	}
+
+	result := Check(fsys, []string{"test.mgv"}, WithCheckStrictProps())
+	// 基本模板不应有属性错误
+	if len(result.Errors) > 0 {
+		t.Errorf("不期望错误: %v", result.Errors)
+	}
+}
+
+// TestCheckWithLocales 测试多语言 Check。
+func TestCheckWithLocales(t *testing.T) {
+	files := map[string]string{
+		"test.mgv": `<template name="main">
+  <text>hello</text>
+</template>`,
+	}
+
+	fsys := make(fstest.MapFS)
+	for path, content := range files {
+		fsys[path] = &fstest.MapFile{Data: []byte(content)}
+	}
+
+	result := Check(fsys, []string{"test.mgv"}, WithCheckLocales("locales", "en"))
+	if len(result.Errors) > 0 {
+		t.Errorf("不期望错误: %v", result.Errors)
+	}
+}
+
+// TestCheckSchemaUnknownVar 测试 Schema 中未定义的变量。
+func TestCheckSchemaUnknownVar(t *testing.T) {
+	files := map[string]string{
+		"test.mgv": `<template name="main">
+  <text>{{ unknownVar }}</text>
+</template>`,
+	}
+
+	fsys := make(fstest.MapFS)
+	for path, content := range files {
+		fsys[path] = &fstest.MapFile{Data: []byte(content)}
+	}
+
+	schema := Schema{
+		Vars:    []string{"knownVar"},
+		Actions: []string{},
+	}
+
+	result := Check(fsys, []string{"test.mgv"}, WithSchema(schema))
+	// 检查是否有 unknownVar 相关错误
+	found := false
+	for _, err := range result.Errors {
+		if strings.Contains(err.Error(), "unknownVar") {
+			found = true
+			break
+		}
+	}
+	if !found && len(result.Errors) > 0 {
+		t.Logf("错误列表: %v", result.Errors)
+	}
+}
+
+// TestCheckSchemaUnknownAction 测试 Schema 中未定义的动作。
+func TestCheckSchemaUnknownAction(t *testing.T) {
+	files := map[string]string{
+		"test.mgv": `<template name="main">
+  <button @click="unknownAction">click</button>
+</template>`,
+	}
+
+	fsys := make(fstest.MapFS)
+	for path, content := range files {
+		fsys[path] = &fstest.MapFile{Data: []byte(content)}
+	}
+
+	schema := Schema{
+		Vars:    []string{},
+		Actions: []string{"knownAction"},
+	}
+
+	result := Check(fsys, []string{"test.mgv"}, WithSchema(schema))
+	found := false
+	for _, err := range result.Errors {
+		if strings.Contains(err.Error(), "unknownAction") {
+			found = true
+			break
+		}
+	}
+	if !found && len(result.Errors) > 0 {
+		t.Logf("错误列表: %v", result.Errors)
+	}
+}

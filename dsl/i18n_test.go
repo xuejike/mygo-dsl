@@ -206,3 +206,109 @@ func TestCatalogFallback(t *testing.T) {
 		t.Errorf("Format(zh-Hans, only-en) = %q, want 'Only in English'", result)
 	}
 }
+
+// --- HasLocale ---
+
+func TestHasLocale(t *testing.T) {
+	catalog := NewCatalog("en")
+	catalog.SetMessage("en", "hello", "Hello", nil)
+	catalog.SetMessage("zh-Hans", "hello", "你好", nil)
+
+	tests := []struct {
+		locale string
+		want   bool
+	}{
+		{"en", true},
+		{"zh-Hans", true},
+		{"fr", false},
+		{"", false},
+	}
+
+	for _, tt := range tests {
+		got := catalog.HasLocale(tt.locale)
+		if got != tt.want {
+			t.Errorf("HasLocale(%q) = %v, 期望 %v", tt.locale, got, tt.want)
+		}
+	}
+}
+
+func TestHasLocaleNilCatalog(t *testing.T) {
+	var catalog *Catalog
+	if catalog.HasLocale("en") {
+		t.Error("nil Catalog.HasLocale 应返回 false")
+	}
+}
+
+// --- toNumber ---
+
+func TestToNumber(t *testing.T) {
+	tests := []struct {
+		name   string
+		input  any
+		want   float64
+		wantOk bool
+	}{
+		// int 系列
+		{"int", int(42), 42, true},
+		{"int 负数", int(-10), -10, true},
+		{"int8", int8(8), 8, true},
+		{"int16", int16(16), 16, true},
+		{"int32", int32(32), 32, true},
+		{"int64", int64(64), 64, true},
+
+		// uint 系列
+		{"uint", uint(5), 5, true},
+		{"uint8", uint8(8), 8, true},
+		{"uint16", uint16(16), 16, true},
+		{"uint32", uint32(32), 32, true},
+		{"uint64", uint64(64), 64, true},
+
+		// 浮点
+		{"float32", float32(3.14), float64(float32(3.14)), true},
+		{"float64", float64(3.14), 3.14, true},
+
+		// 不支持的类型
+		{"string", "42", 0, false},
+		{"nil", nil, 0, false},
+		{"bool", true, 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := toNumber(tt.input)
+			if ok != tt.wantOk {
+				t.Errorf("toNumber(%v) ok = %v, 期望 %v", tt.input, ok, tt.wantOk)
+				return
+			}
+			if ok && got != tt.want {
+				t.Errorf("toNumber(%v) = %f, 期望 %f", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+// --- formatArg ---
+
+func TestFormatArg(t *testing.T) {
+	tests := []struct {
+		name  string
+		input any
+		want  string
+	}{
+		{"string", "hello", "hello"},
+		{"int", 42, "42"},
+		{"float64", 3.14, "3.14"},
+		{"bool true", true, "true"},
+		{"bool false", false, "false"},
+		{"nil", nil, "<nil>"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := formatArg(tt.input)
+			if got != tt.want {
+				t.Errorf("formatArg(%v) = %q, 期望 %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}

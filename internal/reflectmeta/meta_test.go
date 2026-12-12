@@ -195,3 +195,161 @@ func TestGet_Cache(t *testing.T) {
 		t.Error("Get should dereference pointer type")
 	}
 }
+
+// --- inferConvertRule ---
+
+func TestInferConvertRule(t *testing.T) {
+	tests := []struct {
+		name string
+		typ  reflect.Type
+		want ConvertRule
+	}{
+		// 字符串类型
+		{"string", reflect.TypeOf(""), ConvertDirect},
+		// 数值类型
+		{"int", reflect.TypeOf(0), ConvertNumeric},
+		{"int8", reflect.TypeOf(int8(0)), ConvertNumeric},
+		{"int16", reflect.TypeOf(int16(0)), ConvertNumeric},
+		{"int32", reflect.TypeOf(int32(0)), ConvertNumeric},
+		{"int64", reflect.TypeOf(int64(0)), ConvertNumeric},
+		{"uint", reflect.TypeOf(uint(0)), ConvertNumeric},
+		{"uint8", reflect.TypeOf(uint8(0)), ConvertNumeric},
+		{"uint16", reflect.TypeOf(uint16(0)), ConvertNumeric},
+		{"uint32", reflect.TypeOf(uint32(0)), ConvertNumeric},
+		{"uint64", reflect.TypeOf(uint64(0)), ConvertNumeric},
+		{"float32", reflect.TypeOf(float32(0)), ConvertNumeric},
+		{"float64", reflect.TypeOf(float64(0)), ConvertNumeric},
+		// 布尔类型
+		{"bool", reflect.TypeOf(false), ConvertDirect},
+		// 切片类型
+		{"[]string", reflect.TypeOf([]string{}), ConvertDirect},
+		// 结构体类型
+		{"struct", reflect.TypeOf(struct{}{}), ConvertDirect},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := inferConvertRule(tt.typ); got != tt.want {
+				t.Errorf("inferConvertRule(%v) = %v, 期望 %v", tt.typ, got, tt.want)
+			}
+		})
+	}
+}
+
+// --- isNumericKind ---
+
+func TestIsNumericKind(t *testing.T) {
+	tests := []struct {
+		kind reflect.Kind
+		want bool
+	}{
+		// 整数
+		{reflect.Int, true},
+		{reflect.Int8, true},
+		{reflect.Int16, true},
+		{reflect.Int32, true},
+		{reflect.Int64, true},
+		// 无符号整数
+		{reflect.Uint, true},
+		{reflect.Uint8, true},
+		{reflect.Uint16, true},
+		{reflect.Uint32, true},
+		{reflect.Uint64, true},
+		// 浮点数
+		{reflect.Float32, true},
+		{reflect.Float64, true},
+		// 非数值
+		{reflect.String, false},
+		{reflect.Bool, false},
+		{reflect.Slice, false},
+		{reflect.Map, false},
+		{reflect.Ptr, false},
+		{reflect.Struct, false},
+		{reflect.Interface, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.kind.String(), func(t *testing.T) {
+			if got := isNumericKind(tt.kind); got != tt.want {
+				t.Errorf("isNumericKind(%v) = %v, 期望 %v", tt.kind, got, tt.want)
+			}
+		})
+	}
+}
+
+// --- Clear ---
+
+func TestClear(t *testing.T) {
+	// 先添加一些缓存
+	Clear()
+	t1 := reflect.TypeOf(TestBadge{})
+	_ = Get(t1)
+
+	// 清空缓存
+	Clear()
+
+	// 验证缓存已清空（通过再次获取应该重新构建）
+	m := Get(t1)
+	if m == nil {
+		t.Error("Clear 后 Get 应返回非 nil")
+	}
+}
+
+// --- GetElementMethods ---
+
+type TestElement struct {
+	Value string
+}
+
+func (e *TestElement) MethodA() {}
+func (e *TestElement) MethodB() {}
+func (e *TestElement) MethodC() int { return 0 }
+
+func TestGetElementMethods(t *testing.T) {
+	ClearElementMethods()
+
+	// nil 类型
+	if methods := GetElementMethods(nil); methods != nil {
+		t.Errorf("GetElementMethods(nil) 应返回 nil, 得到 %v", methods)
+	}
+
+	// 有方法的类型
+	elemType := reflect.TypeOf(&TestElement{})
+	methods := GetElementMethods(elemType)
+
+	if methods == nil {
+		t.Fatal("GetElementMethods 返回 nil")
+	}
+
+	// 检查方法是否存在
+	expectedMethods := []string{"MethodA", "MethodB", "MethodC"}
+	for _, name := range expectedMethods {
+		if _, ok := methods[name]; !ok {
+			t.Errorf("缺少方法 %s", name)
+		}
+	}
+
+	// 验证缓存（再次调用应返回相同结果）
+	methods2 := GetElementMethods(elemType)
+	if len(methods) != len(methods2) {
+		t.Errorf("缓存前后方法数量不一致: %d vs %d", len(methods), len(methods2))
+	}
+}
+
+// --- ClearElementMethods ---
+
+func TestClearElementMethods(t *testing.T) {
+	// 先添加一些缓存
+	ClearElementMethods()
+	elemType := reflect.TypeOf(&TestElement{})
+	_ = GetElementMethods(elemType)
+
+	// 清空缓存
+	ClearElementMethods()
+
+	// 验证缓存已清空
+	methods := GetElementMethods(elemType)
+	if methods == nil {
+		t.Error("ClearElementMethods 后 GetElementMethods 应返回非 nil")
+	}
+}
