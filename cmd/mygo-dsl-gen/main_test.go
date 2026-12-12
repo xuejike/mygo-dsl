@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"testing"
 
 	"github.com/xuejike/mygo-dsl/internal/strutil"
@@ -350,5 +351,175 @@ func Text(c *Context, label string) *Text {}`,
 				}
 			}
 		})
+	}
+}
+
+func TestGetReceiverType(t *testing.T) {
+	tests := []struct {
+		name string
+		code string
+		want string
+	}{
+		{
+			name: "指针接收者",
+			code: `package ui
+func (b *Button) Method() {}`,
+			want: "Button",
+		},
+		{
+			name: "值接收者",
+			code: `package ui
+func (e Element) Method() {}`,
+			want: "Element",
+		},
+		{
+			name: "无接收者（函数）",
+			code: `package ui
+func Helper() {}`,
+			want: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, "test.go", tt.code, 0)
+			if err != nil {
+				t.Fatalf("解析失败: %v", err)
+			}
+			for _, decl := range f.Decls {
+				if fd, ok := decl.(*ast.FuncDecl); ok {
+					got := getReceiverType(fd.Recv)
+					if got != tt.want {
+						t.Errorf("getReceiverType() = %q, want %q", got, tt.want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestHasRequiredNonOptionalParams(t *testing.T) {
+	tests := []struct {
+		name string
+		code string
+		want bool
+	}{
+		{
+			name: "只有 Context 参数",
+			code: `package ui
+func Button(c *Context) *Button {}`,
+			want: false,
+		},
+		{
+			name: "有 func 参数（应跳过）",
+			code: `package ui
+func Column(c *Context, children func()) *Column {}`,
+			want: true,
+		},
+		{
+			name: "有 string 参数",
+			code: `package ui
+func Text(c *Context, label string) *Text {}`,
+			want: false,
+		},
+		{
+			name: "有多个简单参数",
+			code: `package ui
+func Input(c *Context, placeholder string, value int) *Input {}`,
+			want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			funcs := parseTestCode(t, tt.code)
+			for _, fn := range funcs {
+				got := hasRequiredNonOptionalParams(fn)
+				if got != tt.want {
+					t.Errorf("hasRequiredNonOptionalParams(%s) = %v, want %v", fn.Name.Name, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestGetParamType(t *testing.T) {
+	tests := []struct {
+		name string
+		code string
+		want string
+	}{
+		{
+			name: "简单类型",
+			code: `package ui
+func (b *Button) Method(v string) *Button {}`,
+			want: "string",
+		},
+		{
+			name: "指针类型",
+			code: `package ui
+func (b *Button) Method(v *Element) *Button {}`,
+			want: "*Element",
+		},
+		{
+			name: "数组类型",
+			code: `package ui
+func (b *Button) Method(v []string) *Button {}`,
+			want: "[]string",
+		},
+		{
+			name: "选择器类型",
+			code: `package ui
+func (b *Button) Method(v ui.Color) *Button {}`,
+			want: "ui.Color",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, "test.go", tt.code, 0)
+			if err != nil {
+				t.Fatalf("解析失败: %v", err)
+			}
+			for _, decl := range f.Decls {
+				if fd, ok := decl.(*ast.FuncDecl); ok {
+					if fd.Type.Params != nil && len(fd.Type.Params.List) > 0 {
+						got := getParamType(fd.Type.Params.List[0])
+						if got != tt.want {
+							t.Errorf("getParamType() = %q, want %q", got, tt.want)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestGenerate(t *testing.T) {
+	// 创建临时目录
+	tmpDir := t.TempDir()
+	outPath := tmpDir + "/test_output.go"
+
+	// 准备测试数据
+	components := []ComponentMeta{
+		{
+			Name:        "Button",
+			Tag:         "button",
+			Constructor: "Button",
+			Props: []PropMeta{
+				{Name: "disabled", GoName: "Disabled", Type: "bool", ExtType: "ext.Bool"},
+			},
+			Events: []string{"click"},
+		},
+	}
+
+	// 调用 generate
+	err := generate(outPath, components)
+	if err != nil {
+		t.Fatalf("generate 失败: %v", err)
+	}
+
+	// 验证文件已创建
+	if _, err := os.Stat(outPath); os.IsNotExist(err) {
+		t.Error("输出文件未创建")
 	}
 }

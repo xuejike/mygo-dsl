@@ -1,6 +1,15 @@
 # 测试覆盖率输出
 coverage/
 coverage_*/
+coverage*.out
+*.out
+
+# 编译产物
+*.exe
+*.exe~
+
+# 依赖
+node_modules/
 
 # 临时实现/验证笔记（非正式文档）
 DOCUMENTATION_UPDATE_SUMMARY.md
